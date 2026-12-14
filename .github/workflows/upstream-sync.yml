@@ -1,0 +1,22 @@
+name: Upstream auto-sync
+
+on:
+  schedule:
+    - cron: "17 3 * * *"   # 每天 UTC 03:17（北京时间 11:17）
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Merge upstream into default branch
+        env:
+          GH_TOKEN: ${{ secrets.UPSTREAM_SYNC_TOKEN || github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          branch=$(gh api "repos/$REPO" --jq '.default_branch')
+          gh api -X POST "repos/$REPO/merge-upstream" -f branch="$branch" --jq '.message'
