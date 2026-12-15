@@ -267,6 +267,19 @@ function openModelChooser(t: TestContext, type = "chat") {
   const app = appFor(fixture(), type);
   const add: any = {}, cards: any[] = [];
   let dialog: any, focused = false;
+  const slot = {
+    innerHTML: "", textContent: "", buttons: [] as any[],
+    get isConnected() { return !!dialog?.body.includes('id="plugin-model-presets"'); },
+    closest: (selector: string) => selector === "dialog[open]" ? dialog : null,
+    querySelectorAll(selector: string) {
+      assert.equal(selector, "button");
+      this.buttons = Array.from(this.innerHTML.matchAll(/<button /g), () => {
+        const small = {};
+        return { querySelector: (selector: string) => selector === "small" ? small : null };
+      });
+      return this.buttons;
+    },
+  };
   app.content = {
     querySelectorAll: (selector: string) => selector === "[data-add]" ? [add] : [],
     querySelector: (selector: string) => selector === "#setting-providerName" ? { focus() { focused = true; } } : null,
@@ -277,6 +290,7 @@ function openModelChooser(t: TestContext, type = "chat") {
   const previous = Object.getOwnPropertyDescriptor(globalThis, "document");
   Object.defineProperty(globalThis, "document", { configurable: true, value: {
     querySelectorAll: (selector: string) => selector === "[data-template]" ? cards : [],
+    getElementById: () => null,
     querySelector: () => ({}),
   } });
   t.after(() => {
@@ -286,13 +300,132 @@ function openModelChooser(t: TestContext, type = "chat") {
   for (const { id } of templatesFor(type)) cards.push({ dataset: { template: id } });
   bindModels(app);
   add.onclick();
-  return { app, dialog: () => dialog, select(id: string) {
+  return { app, dialog: () => dialog, slot, loadPresets: () => {
+    Object.assign(document, { getElementById: (id: string) => id === "plugin-model-presets" ? slot : null });
+    return add.onclick();
+  }, select(id: string) {
     cards.find((b) => b.dataset.template === id).onclick({ detail: 0 });
     assert.equal(dialog, null);
     assert.equal(focused, true);
     return formHarness(app);
   } };
 }
+
+const pluginPreset = {
+  owner: "gateway", id: "deepseek", label: "示例 · 网关", protocol: "openai-compatible",
+  baseUrl: "https://gateway.example/v1", types: ["chat"], mark: "G", note: "示例说明",
+};
+
+test("plugin presets use fresh drafts and only contact the provider or save after user actions", async t => {
+  const { app, slot, loadPresets, dialog } = openModelChooser(t);
+  const original = structuredClone(app.state.config);
+  const requests: any[] = [];
+  const presets = [
+    { ...pluginPreset, owner: "other", label: "Other" },
+    { ...pluginPreset, types: ["embedding"], label: "Embeddings" },
+    { ...pluginPreset, label: "<b>示例 · 网关</b>", note: "<img src=x>", mark: "<", api_key: "unexpected" },
+  ];
+  t.mock.method(globalThis, "fetch", async (path: string, init: RequestInit) => {
+    if (path === "/api/model-config/presets") return Response.json({ presets });
+    requests.push({ path, ...JSON.parse(String(init.body)) });
+    return Response.json({ models: ["one", "two"] });
+  });
+  await loadPresets();
+  assert.equal(slot.buttons.length, 2);
+  assert.match(slot.innerHTML, /&lt;b&gt;示例 · 网关&lt;\/b&gt;/);
+  assert.match(slot.innerHTML, /来自 <bdi>gateway<\/bdi>/);
+  assert.ok(slot.innerHTML.includes(pluginPreset.baseUrl));
+  assert.doesNotMatch(slot.innerHTML, /Embeddings|unexpected|<b>/);
+  await slot.buttons[1].onclick({ detail: 1 });
+  const { draft, form, node } = formHarness(app);
+  assert.equal(draft.providerName, presets[2].label);
+  assert.equal(draft.template, "custom");
+  assert.equal(draft.base_url, pluginPreset.baseUrl);
+  assert.equal(draft.protocol, pluginPreset.protocol);
+  assert.equal(draft.api_key, "");
+  assert.equal(draft.has_key, false);
+  assert.equal(draft.use, false);
+  assert.equal(draft.model, "");
+  assert.ok(!original.providers.some((p: any) => p.id === draft.providerId));
+  assert.match(renderModels(app), /&lt;img src=x&gt;/);
+  assert.doesNotMatch(renderModels(app), /<img src=x>|unexpected/);
+  assert.equal(requests.length, 0);
+  const saves: any[] = [];
+  app.saveConfig = async (next: any) => { saves.push(next); };
+  await withFormData(async () => {
+    form.values.set("api_key", "entered");
+    form.oninput();
+    await node("[data-fetch-models]").onclick();
+  });
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].path, "/api/model-config/models/draft");
+  assert.equal(requests[0].provider.api_key, "entered");
+  assert.equal(requests[0].provider.base_url, pluginPreset.baseUrl);
+  assert.equal(saves.length, 0);
+  assert.deepEqual(app.state.config, original);
+  await dialog().save({ getAll: () => ["one", "two"] });
+  assert.equal(saves.length, 1);
+  const [saved] = saves;
+  assert.deepEqual(saved.providers.slice(0, -1), original.providers);
+  assert.equal(saved.providers.at(-1).name, presets[2].label);
+  assert.equal(saved.providers.at(-1).api_key, "entered");
+  assert.ok(!("preset" in saved.providers.at(-1)));
+  assert.deepEqual(saved.models.slice(-2).map((m: any) => m.provider), [draft.providerId, draft.providerId]);
+  assert.deepEqual(saved.bindings, original.bindings);
+});
+
+test("stale plugin presets cannot create a draft after withdrawal, replacement or closing the dialog", async t => {
+  const { app, slot, loadPresets, select } = openModelChooser(t);
+  let presets = [pluginPreset];
+  t.mock.method(globalThis, "fetch", async () => Response.json({ presets }));
+  for (const replacement of [[], [{ ...pluginPreset, baseUrl: "https://changed.example" }]]) {
+    presets = [pluginPreset];
+    await loadPresets();
+    presets = replacement;
+    await slot.buttons[0].onclick();
+    assert.match(slot.buttons[0].querySelector("small").textContent, /已变更/);
+    assert.equal(app.state.modelDraft, null);
+  }
+  presets = [pluginPreset];
+  await loadPresets();
+  const pending = slot.buttons[0].onclick();
+  select("deepseek");
+  await pending;
+  assert.equal(app.state.modelDraft.template, "deepseek");
+  assert.equal(app.state.modelDraft.preset, undefined);
+});
+
+test("plugin preset fetch errors do not disable built-in choices", async t => {
+  const { slot, loadPresets, select } = openModelChooser(t);
+  t.mock.method(globalThis, "fetch", async () => Response.json({}, { status: 503 }));
+  await loadPresets();
+  assert.match(slot.textContent, /无法读取插件预设/);
+  assert.equal(select("custom").draft.api_key, "");
+});
+
+test("a plugin protocol stays editable and leaving the preset clears its origin and key", async t => {
+  const { app, slot, loadPresets } = openModelChooser(t, "embedding");
+  t.mock.method(globalThis, "fetch", async () => Response.json({
+    presets: [{ ...pluginPreset, types: ["embedding"], protocol: "custom-gateway" }],
+  }));
+  await loadPresets();
+  await slot.buttons[0].onclick();
+  const { draft, form, node } = formHarness(app);
+  assert.equal(draft.template, "plugin");
+  assert.match(renderModels(app), /name="protocol" value="custom-gateway"/);
+  await withFormData(async () => {
+    form.values.set("api_key", "unused");
+    form.values.set("template", "dashscope");
+    form.elements.template.value = "dashscope";
+    node("[name=template]").onchange();
+  });
+  assert.equal(draft.protocol, "dashscope");
+  assert.equal(draft.providerName, "阿里云百炼");
+  assert.equal(draft.name, "阿里云百炼 嵌入");
+  assert.equal(draft.api_key, "");
+  assert.equal(draft.preset, undefined);
+  assert.doesNotMatch(renderModels(app), /预设由插件|示例说明/);
+});
 
 test("chat chooser identifies each provider or connection purpose and limits new presets to chat", t => {
   const { dialog } = openModelChooser(t);
@@ -908,6 +1041,7 @@ test("非安全上下文下点模板卡片仍写入草稿、关掉弹窗并重�
     value: {
       querySelectorAll: (selector: string) =>
         selector === "[data-template]" ? cards : [],
+      getElementById: () => null,
     },
   });
   t.after(() => {

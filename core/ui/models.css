@@ -421,6 +421,7 @@
 .service-notice {
   display: flex;
   align-items: flex-start;
+  overflow-wrap: anywhere;
   gap: 12px;
   color: #326b80;
   background: #eef8fb;
@@ -593,6 +594,31 @@
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 12px;
+}
+#plugin-model-presets:not(:empty) {
+  border-top: 1px solid var(--line);
+  margin-top: 18px;
+  padding-top: 14px;
+  font-size: 13px;
+  color: #687487;
+}
+#plugin-model-presets h3 {
+  font-size: 13px;
+  margin-bottom: 10px;
+}
+#plugin-model-presets .service-template-grid {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
+}
+#plugin-model-presets .service-template {
+  color: var(--text);
+  min-width: 0;
+}
+#plugin-model-presets .connection-logo {
+  font-size: 14px;
+  line-height: 1.15;
+}
+#plugin-model-presets small {
+  line-height: 1.6;
 }
 dialog:has(.chat-templates) {
   width: min(760px, calc(100vw - 32px));

@@ -3,7 +3,7 @@
  * Additional terms under AGPLv3 Section 7: see LICENSE-ADDITIONAL.
  */
 import type { PluginLogger, ToolsAPI, LLMAPI, MemoryAPI, ApprovalAPI, ChannelAPI, PluginWeb,
-  ModelsAPI, PersonasAPI, SessionAPI, PluginConfig, PluginServices, PluginEvents, Disposable,
+  ModelsAPI, ModelPresetsAPI, PersonasAPI, SessionAPI, PluginConfig, PluginServices, PluginEvents, Disposable,
   PluginStatus, OptionalService } from "./plugin-api.ts";
 export type * from "./plugin-api.ts";
 export type { IncomingMessageData as IncomingMessage } from "./plugin-api.ts";
@@ -20,6 +20,7 @@ export interface Context {
   web: PluginWeb;
   signal: AbortSignal;
   models: ModelsAPI;
+  readonly modelPresets?: ModelPresetsAPI;
   personas: PersonasAPI;
   sessions: SessionAPI;
   config: PluginConfig;

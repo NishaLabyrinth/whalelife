@@ -8,6 +8,7 @@ import { randomUUID } from "node:crypto";
 import { launcherUpgradeNeeded } from "./host-launcher-check.ts";
 import { directoryAt } from "./official-package-files.ts";
 import { GitHubReleaseQueryError, latestHostRelease, stageHostRelease, type HostRelease } from "./host-release.ts";
+import { networkFetch, type NetworkFetch } from "./network-proxy.ts";
 import { hostReleaseDirectory, readHostUpdateState } from "./host-supervisor.ts";
 
 type Result = { status: "updated" | "rolled-back" | "failed"; version: string; message: string; at: string };
@@ -19,7 +20,7 @@ export class HostUpdates {
   root: string;
   current: string;
   private activate?: (version: string) => void | Promise<void>;
-  private request: typeof fetch;
+  private request: NetworkFetch;
   private launcherReady: () => boolean;
   private release?: HostRelease | null;
   private lastCheckedAt?: string;
@@ -28,7 +29,7 @@ export class HostUpdates {
   private error?: string;
   private failed?: Result;
 
-  constructor(root: string, current: string, activate?: (version: string) => void | Promise<void>, request = fetch,
+  constructor(root: string, current: string, activate?: (version: string) => void | Promise<void>, request: NetworkFetch = networkFetch,
     launcherReady: () => boolean = () => false) {
     this.root = root;
     this.current = current;

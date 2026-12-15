@@ -16,13 +16,18 @@ import type { DeliveryReference, SessionContextInput, SessionContextProvider } f
 const { port, wake } = workerData;
 const send = (packet: any) => port.postMessage(packet);
 const fault = (error: any) => send({ type: "fatal", error: error?.message ?? String(error) });
-const peer = new PluginRPC({ side: "plugin", transport: { send }, port, wake, timeout: Number(process.env.WHALE_PLUGIN_CALL_TIMEOUT_MS) || 600000, onFault: fault });
+const heartbeatIntervalMs = Number(process.env.WHALE_PLUGIN_HEARTBEAT_MS) || 500;
+const peer = new PluginRPC({ side: "plugin", transport: { send }, port, wake, heartbeatIntervalMs,
+  timeout: Number(process.env.WHALE_PLUGIN_CALL_TIMEOUT_MS) || 600000, onFault: fault });
 port.on("message", (message: any) => peer.receive(message));
-const heartbeat = setInterval(() => send({ type: "pulse" }), 100); heartbeat.unref();
 process.on("uncaughtException", fault); process.on("unhandledRejection", fault);
 const cleanups = new Set<() => any>();
 let http: Awaited<ReturnType<typeof createPluginHttpServer>> | undefined;
 let stopping = false;
+function heartbeat() {
+  // Synchronous RPC waits can already have sent a pulse since the last timer.
+  if (!stopping) setTimeout(heartbeat, Math.ceil(peer.pulse())).unref();
+}
 peer.bind("entry", {
   async start(kernel: any, directory: string) {
     const remote = kernel.ctx;
@@ -71,7 +76,7 @@ peer.bind("entry", {
       facades.set(service, facade);
       return facade;
     };
-    for (const key of ["apiVersion", "logger", "signal", "config", "llm", "memory", "approval", "channels", "models", "personas", "sessions"])
+    for (const key of ["apiVersion", "logger", "signal", "config", "llm", "memory", "approval", "channels", "models", "modelPresets", "personas", "sessions"])
       Object.defineProperty(ctx, key, { enumerable: true, get: () => serviceFacade(key, remote[key]) });
     const registerTool = (tool: any, mode: "register" | "registerTransient" | "registerMultimodal") => remote.tools[mode]({ ...tool, run: async (...args: any[]) => {
         try { return await tool.run(...args); }
@@ -164,3 +169,4 @@ peer.bind("entry", {
   },
 });
 send({ type: "ready" });
+setTimeout(heartbeat, heartbeatIntervalMs).unref();

@@ -30,6 +30,8 @@ import type { HostUpdates } from "./host-updates.ts";
 import { migrateStockLauncher } from "./host-launcher-migration.ts";
 import { consoleBrowserUrl, openConsoleBrowser } from "./console-browser.ts";
 import { watchConsoleStartup } from "./console-startup.ts";
+import { configureNetworkProxy, summary as networkProxySummary } from "./network-proxy.ts";
+import { configureDownloadSources } from "./download-sources.ts";
 
 // Only a gated trial can persist the launcher, after all previously running plugins pass.
 class TrialRuntime extends Runtime {
@@ -75,6 +77,22 @@ async function initialize(
   logger.info("配置加载与校验", {
     providers: config.providers.map((p: any) => p.id),
   });
+  // 出网代理默认关闭；开启后所有主干 fetch 统一走代理，关闭时保持直连。
+  // 配置里的代理地址建不出连接时，退回直连继续启动，不让坏配置卡死整个进程。
+  let proxy;
+  try { proxy = configureNetworkProxy(config.network, process.env); }
+  catch (error: any) {
+    logger.warn("出网代理配置无效，已按直连启动", { error: String(error?.message ?? error).slice(0, 200) });
+    proxy = networkProxySummary();
+  }
+  logger.info("出网代理", proxy.enabled
+    ? { enabled: true, source: proxy.source, url: proxy.url, no_proxy: proxy.noProxy }
+    : { enabled: false });
+  try { configureDownloadSources(config.network ?? {}); }
+  catch {
+    configureDownloadSources({ download_mode: "github" });
+    logger.warn("下载源设置无效，已暂时仅使用 GitHub，请在概览页检查网络设置");
+  }
   const diagnostics = new Diagnostics(root, { ...config.diagnostics,
     excluded_directories: [resolve(root, config.memory.root), resolve(root, "logs")],
   }, logger, () => config.providers.map((p: any) => p.api_key).filter(Boolean));

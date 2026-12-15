@@ -7,10 +7,14 @@ import { lstat, mkdir, readdir, realpath, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { gunzip } from "node:zlib";
+import { downloadCandidates, hasDownloadMirror } from "./download-sources.ts";
+import { networkFetch, type NetworkFetch } from "./network-proxy.ts";
 
 const repository = "https://github.com/iinukami/whalelife";
 export const hostManifestName = "whalelife-update.json";
 const manifestURL = repository + "/releases/latest/download/" + hostManifestName;
+const latestAPI = "https://api.github.com/repos/iinukami/whalelife/releases/latest";
+const manifestLimit = 16 * 1024;
 const githubCDNs = new Set(["https://release-assets.githubusercontent.com", "https://objects.githubusercontent.com"]);
 const versionPattern = /^(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})$/;
 const compressedLimit = 40 * 1024 ** 2;
@@ -32,8 +36,8 @@ function validateRelease(release: HostRelease) {
       !/^[a-f0-9]{64}$/.test(release.digest) || !Number.isSafeInteger(release.size) ||
       release.size <= 0 || release.size > compressedLimit) throw Error("本体发行附件大小、来源或 SHA-256 无效");
 }
-async function boundedBytes(response: Response, limit: number) {
-  if (!response.body) throw Error("GitHub 响应为空");
+async function boundedBytes(response: Response, limit: number, source = "GitHub", onChunk?: () => void) {
+  if (!response.body) throw Error(`${source} 响应为空`);
   const reader = response.body.getReader(), chunks: Uint8Array[] = [];
   let total = 0;
   try {
@@ -42,9 +46,10 @@ async function boundedBytes(response: Response, limit: number) {
       if (done) return Buffer.concat(chunks, total);
       total += value.byteLength;
       if (total > limit) {
-        await reader.cancel();
-        throw Error("GitHub 响应超过大小上限");
+        await reader.cancel().catch(() => {}); // A rejected cancellation must not turn a size violation into a network retry.
+        throw Error(`${source} 响应超过大小上限`);
       }
+      onChunk?.();
       chunks.push(value);
     }
   } finally { reader.releaseLock(); }
@@ -76,7 +81,7 @@ async function githubAccessMessage(response: Response) {
   return "GitHub 暂时限制了更新查询。" + (time ? `请在北京时间 ${time} 后再试，` : "请稍后再试，") + alternative;
 }
 
-function requestAsset(url: string | URL, signal: AbortSignal, request: typeof fetch) {
+function requestAsset(url: string | URL, signal: AbortSignal, request: NetworkFetch) {
   return request(url, { redirect: "manual", credentials: "omit", referrerPolicy: "no-referrer",
     headers: { Accept: "application/octet-stream", "Accept-Encoding": "identity" }, signal });
 }
@@ -84,16 +89,17 @@ function requestAsset(url: string | URL, signal: AbortSignal, request: typeof fe
 const redirects = new Set([301, 302, 303, 307, 308]);
 
 /** Follow only redirects issued for an already pinned release asset. */
-async function fetchAsset(source: string, signal: AbortSignal, request: typeof fetch) {
+async function fetchAsset(source: string, signal: AbortSignal, request: NetworkFetch) {
   let url = new URL(source);
   for (let i = 0; i < 6; i++) {
     const response = await requestAsset(url, signal, request);
     const location = response.headers.get("location");
     if (!redirects.has(response.status) || !location) return response;
-    await response.body?.cancel();
-    url = new URL(location, url);
-    if (url.username || url.password || !(githubCDNs.has(url.origin) || url.href === source))
+    const next = URL.parse(location, url);
+    await response.body?.cancel().catch(() => {});
+    if (!next || next.username || next.password || !(githubCDNs.has(next.origin) || next.href === source))
       throw Error("拒绝跳转至非 GitHub 发行附件地址");
+    url = next;
   }
   throw Error("GitHub 发行附件重定向次数过多");
 }
@@ -107,10 +113,71 @@ async function manifestFailure(response: Response): Promise<never> {
   throw new GitHubReleaseQueryError(`GitHub 发行服务返回 HTTP ${response.status}，请稍后再试。`);
 }
 
-export async function latestHostRelease(current: string, request: typeof fetch = fetch): Promise<HostRelease | null> {
-  if (!versionPattern.test(current)) throw Error("当前本体版本号无效");
+/** Only GitHub can pin the manifest. A mirror may deliver bytes but cannot choose a release. */
+async function mirroredManifest(request: NetworkFetch, expectedVersion?: string) {
+  // Together with the original 10 s attempt, stay inside the console's 20 s check timeout.
+  const budget = 8_000;
+  const expires = performance.now() + budget;
+  const signal = AbortSignal.timeout(budget);
+  const metadata = await request(latestAPI, {
+    redirect: "manual", credentials: "omit", referrerPolicy: "no-referrer", cache: "no-store", signal,
+    headers: { Accept: "application/vnd.github+json", "Accept-Encoding": "identity" },
+  });
+  if (metadata.status !== 200 || metadata.redirected) return manifestFailure(metadata);
+  const raw = await boundedBytes(metadata, 1024 * 1024);
+  let info;
+  try { info = JSON.parse(raw.toString("utf8")); }
+  catch { throw Error("GitHub 正式发行版信息 JSON 无效"); }
+  const tag = info?.tag_name;
+  const version = typeof tag === "string" && tag.startsWith("v") ? tag.slice(1) : "";
+  if (!versionPattern.test(version) || (expectedVersion && version !== expectedVersion) ||
+      info.draft !== false || info.prerelease !== false || !Array.isArray(info.assets) ||
+      info.html_url !== repository + "/releases/tag/" + tag)
+    throw Error("GitHub 正式发行版信息与官方仓库或版本标签不符");
+  const matches = info.assets.filter((asset: { name?: unknown } | null) => asset?.name === hostManifestName);
+  const asset = matches[0];
+  const official = `${repository}/releases/download/${tag}/${hostManifestName}`;
+  if (matches.length !== 1 || asset.state !== "uploaded" || asset.browser_download_url !== official ||
+      !Number.isSafeInteger(asset.size) || asset.size <= 0 || asset.size > manifestLimit ||
+      typeof asset.digest !== "string" || !/^sha256:[a-f0-9]{64}$/.test(asset.digest))
+    throw Error("GitHub 未提供可校验的官方更新清单");
+  // GitHub has already been tried. Split the remaining time after its API response
+  // between mirrors, checking each fresh copy against the same trusted digest.
+  const mirrors = downloadCandidates(new URL(official)).filter(url => url.href !== official);
+  for (const [index, mirror] of mirrors.entries()) {
+    signal.throwIfAborted();
+    const remaining = mirrors.length - index;
+    const slice = Math.max(1, Math.floor((expires - performance.now()) / remaining));
+    const attempt = remaining === 1 ? signal : AbortSignal.any([signal, AbortSignal.timeout(slice)]);
+    try {
+      const response = await requestAsset(mirror, attempt, request);
+      if (response.status !== 200 || response.redirected) {
+        await response.body?.cancel();
+        throw Error(`获取更新清单镜像失败（HTTP ${response.status}）`);
+      }
+      const bytes = await boundedBytes(response, asset.size, "镜像");
+      attempt.throwIfAborted();
+      if (bytes.length !== asset.size || "sha256:" + createHash("sha256").update(bytes).digest("hex") !== asset.digest)
+        throw Error("更新清单与 GitHub 提供的大小或 SHA-256 不符");
+      return { version, bytes };
+    } catch (error) {
+      signal.throwIfAborted();
+      if (remaining === 1 || (error instanceof Error && error.name === "AbortError" && !attempt.aborted)) throw error;
+    }
+  }
+  throw Error("没有可用的更新清单镜像");
+}
+
+async function readManifest(request: NetworkFetch) {
   const signal = AbortSignal.timeout(10_000);
-  const latest = await requestAsset(manifestURL, signal, request);
+  function fallback(error: unknown, version?: string) {
+    const timedOut = error instanceof Error && (error.name === "TimeoutError" || (signal.aborted && error.name === "AbortError"));
+    if (!hasDownloadMirror() || !(error instanceof TypeError || timedOut)) throw error;
+    return mirroredManifest(request, version);
+  }
+  let latest;
+  try { latest = await requestAsset(manifestURL, signal, request); }
+  catch (error) { return fallback(error); }
   if (!redirects.has(latest.status) && latest.status !== 200) return manifestFailure(latest);
   await latest.body?.cancel();
   const location = latest.headers.get("location");
@@ -119,9 +186,17 @@ export async function latestHostRelease(current: string, request: typeof fetch =
   const version = tagged.pathname.split("/").at(-2)?.slice(1) ?? "";
   if (!versionPattern.test(version) || tagged.href !== `${repository}/releases/download/v${version}/${hostManifestName}`)
     throw Error("更新清单必须来自官方仓库的正式版本标签");
-  const response = await fetchAsset(tagged.href, signal, request);
+  let response;
+  try { response = await fetchAsset(tagged.href, signal, request); }
+  catch (error) { return fallback(error, version); }
   if (response.status !== 200) return manifestFailure(response);
-  const bytes = await boundedBytes(response, 16 * 1024);
+  try { return { version, bytes: await boundedBytes(response, manifestLimit) }; }
+  catch (error) { return fallback(error, version); }
+}
+
+export async function latestHostRelease(current: string, request: NetworkFetch = networkFetch): Promise<HostRelease | null> {
+  if (!versionPattern.test(current)) throw Error("当前本体版本号无效");
+  const { version, bytes } = await readManifest(request);
   let manifest;
   try { manifest = JSON.parse(bytes.toString("utf8")); }
   catch { throw Error("本体更新清单 JSON 无效"); }
@@ -134,16 +209,48 @@ export async function latestHostRelease(current: string, request: typeof fetch =
   return difference > 0 ? release : null;
 }
 
-async function download(release: HostRelease, request: typeof fetch) {
-  const response = await fetchAsset(downloadURL(release.version), AbortSignal.timeout(180_000), request);
-  if (response.status !== 200) {
-    await response.body?.cancel();
-    throw Error(`获取本体发行包失败（HTTP ${response.status}）`);
+async function download(release: HostRelease, request: NetworkFetch) {
+  // The exact archive version, size and digest come from the verified manifest.
+  const original = downloadURL(release.version);
+  const candidates = downloadCandidates(new URL(original));
+  const deadline = AbortSignal.timeout(180_000);
+  for (const [index, source] of candidates.entries()) {
+    const github = source.href === original;
+    const fallback = index + 1 < candidates.length;
+    const controller = new AbortController();
+    const firstByte = fallback ? setTimeout(() => controller.abort(), 6_000).unref() : undefined;
+    const idle = fallback ? setTimeout(() => controller.abort(), 60_000).unref() : undefined;
+    const signal = AbortSignal.any([deadline, controller.signal]);
+    try {
+      // Only the original URL can redirect to a signed GitHub CDN location.
+      const response = github ? await fetchAsset(original, signal, request) : await requestAsset(source, signal, request);
+      if (response.status !== 200 || response.redirected) {
+        await response.body?.cancel();
+        throw Error(`获取本体发行包失败（HTTP ${response.status}）`);
+      }
+      const length = response.headers.get("content-length");
+      if (length !== null && (!/^\d+$/.test(length) || Number(length) !== release.size)) {
+        await response.body?.cancel();
+        throw Error("本体发行包大小与更新清单不一致");
+      }
+      const bytes = await boundedBytes(response, release.size, github ? "GitHub" : "镜像", () => {
+        clearTimeout(firstByte);
+        idle?.refresh();
+      });
+      signal.throwIfAborted();
+      if (bytes.length !== release.size || createHash("sha256").update(bytes).digest("hex") !== release.digest)
+        throw Error("本体发行包大小或 SHA-256 校验失败");
+      return bytes;
+    } catch (error) {
+      if (!fallback || deadline.aborted ||
+          (error instanceof Error && error.name === "AbortError" && !controller.signal.aborted)) throw error;
+    } finally {
+      clearTimeout(firstByte);
+      clearTimeout(idle);
+      controller.abort();
+    }
   }
-  const bytes = await boundedBytes(response, release.size);
-  if (bytes.length !== release.size || createHash("sha256").update(bytes).digest("hex") !== release.digest)
-    throw Error("本体发行包大小或 SHA-256 校验失败");
-  return bytes;
+  throw Error("没有可用的本体发行包下载地址");
 }
 
 export const hostReleaseRootFiles = ["package.json", "package-lock.json", "LICENSE", "LICENSE-ADDITIONAL", "NOTICE.md", "THIRD_PARTY_NOTICES.md"];
@@ -207,7 +314,7 @@ export function decodeHostArchive(raw: Buffer, version: string) {
 }
 
 /** The supervisor exclusively owns the fresh staging directory and discards it on any failure. */
-export async function stageHostRelease(release: HostRelease, destination: string, request: typeof fetch = fetch): Promise<void> {
+export async function stageHostRelease(release: HostRelease, destination: string, request: NetworkFetch = networkFetch): Promise<void> {
   validateRelease(release);
   const root = resolve(destination);
   if (resolve(await realpath(root)) !== root || !(await lstat(root)).isDirectory() || (await readdir(root)).length)

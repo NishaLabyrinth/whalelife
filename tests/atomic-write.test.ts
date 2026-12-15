@@ -228,6 +228,68 @@ test("captured storage details survive logger and archive serialization while fo
   assert.equal(storageFailureDetails(forged), undefined);
 });
 
+async function episodeTail(lastLine: string) {
+  const root = await temporaryDirectory("whale-episode-tail-");
+  const warnings: string[] = [], recorded: string[] = [];
+  const memory = new Memory(root, {
+    info() {}, warn(message: string) { warnings.push(message); },
+  } as unknown as Logger);
+  await memory.init();
+  const event = { session: "one", type: "message", role: "user", id: "next", text: "下一条" };
+  const folder = join(memory.sessionDir("one"), "episodes");
+  await real.mkdir(folder, { recursive: true });
+  const file = join(folder, new Date().toISOString().slice(0, 7) + ".jsonl");
+  const original = JSON.stringify({ ...event, id: "first", text: "第一条" }) + "\n" + lastLine;
+  await real.writeFile(file, original);
+  memory.onChange = (name, row) => { if (name === "memory/recorded") recorded.push(row.id); };
+  return { file, original, event, memory, warnings, recorded };
+}
+
+for (const persisted of [false, true]) {
+  test(`a failed separator append preserves the complete JSONL tail on retry (persisted=${persisted})`, async t => {
+    const f = await episodeTail(JSON.stringify({ session: "one", type: "message", id: "last", text: "完整的末条" }));
+    const error = failure("EIO");
+    let injected = false;
+    mockIO(t, {
+      appendFile: async (path: string, data: string) => {
+        if (!injected && path === f.file && data === "\n") {
+          injected = true;
+          if (persisted) await real.appendFile(path, data);
+          throw error;
+        }
+        return real.appendFile(path, data);
+      },
+    });
+    await assert.rejects(f.memory.appendEvent(f.event, { once: true }), actual => actual === error);
+    assert.equal(await real.readFile(f.file, "utf8"), f.original + (persisted ? "\n" : ""));
+    assert.deepEqual(f.recorded, []);
+    assert.deepEqual(f.warnings, []);
+    await f.memory.appendEvent(f.event, { once: true });
+    await f.memory.appendEvent(f.event, { once: true });
+    assert.deepEqual((await f.memory.readSession("one")).map(row => row.id), ["first", "last", "next"]);
+    assert.deepEqual(f.recorded, ["next"]);
+  });
+}
+
+test("only a malformed JSONL tail is repaired, and failed repair never appends a new event", async t => {
+  const f = await episodeTail('{"id":"partial');
+  const error = failure("ENOSPC");
+  let injected = false;
+  mockIO(t, {
+    rename: async (from: string, to: string) => {
+      if (to === f.file && !injected) { injected = true; throw error; }
+      return real.rename(from, to);
+    },
+  });
+  await assert.rejects(f.memory.appendEvent(f.event), actual => actual === error);
+  assert.equal(await real.readFile(f.file, "utf8"), f.original);
+  assert.deepEqual(f.recorded, []);
+  await f.memory.appendEvent(f.event);
+  assert.deepEqual((await f.memory.readSession("one")).map(row => row.id), ["first", "next"]);
+  assert.deepEqual(f.recorded, ["next"]);
+  assert.equal(f.warnings.filter(line => line === "修复 JSONL 尾部").length, 1);
+});
+
 test("queued event writes remain ordered while replacement retries and never repeat the append", async t => {
   const root = await temporaryDirectory("whale-atomic-write-");
   const memory = new Memory(root, { info() {}, warn() {} } as unknown as Logger);

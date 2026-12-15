@@ -10,16 +10,16 @@ import {
   rename,
   readdir,
   open,
-  stat,
   lstat,
   unlink,
 } from "node:fs/promises";
-import { join, dirname, relative, resolve, sep, parse } from "node:path";
+import { basename, join, dirname, relative, resolve, sep, parse } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { outgoingMessage } from "./channel-history.ts";
 import { captureAtomicWriteFailure, storageErrorCode, storageFailureDetails } from "./storage-errors.ts";
 import type { Logger } from "./logger.ts";
+import { directoryIdentity, renameDirectory } from "./instance-directory.ts";
 import { backgroundRows, existingBackground, type BackgroundIdentity, type PreparedSessionBackground } from "./session-background.ts";
 import type { SessionBackgroundReceipt } from "./plugin-api.ts";
 export const safeId = (id: string) => {
@@ -54,6 +54,8 @@ export function indexSessionMeta(index: SessionIndex, id: string) {
     throw Error("会话索引记录损坏，请从备份恢复");
   return value;
 }
+// Only the live usage scan excludes files staged by atomic() before the rename.
+const atomicTempName = /\.[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.tmp$/;
 export async function atomic(file: string, data: string) {
   const temp = file + "." + randomUUID() + ".tmp", started = performance.now();
   const retryDelays = [20, 40, 80, 160, 320, 640, 1000];
@@ -123,16 +125,68 @@ async function exists(file: string) {
     throw error;
   }
 }
+
+// The move itself records the recovery intent. No separate journal can get
+// ahead of the rename, and nothing is written inside the original memory.
+const rollbackPrefix = ".whalelife-memory-rollback-";
+const restorePrefix = ".whalelife-memory-restore-";
+const restoreKey = (name: string) => createHash("sha256").update(name).digest("hex").slice(0, 24);
+function memoryKey(root: string) {
+  const name = basename(resolve(root));
+  return restoreKey(process.platform === "win32" ? name.toLowerCase() : name);
+}
+export function memoryRollbackPath(root: string, token: string, current: string, staged: string) {
+  const key = memoryKey(root);
+  const proof = restoreKey([key, token, current, staged].join("/"));
+  return join(dirname(root), rollbackPrefix + key + "-" + token + "-" + proof);
+}
+
+async function recoverInterruptedRestore(root: string, logger: Logger) {
+  const parent = dirname(root);
+  await directory(parent);
+  const present = await exists(root);
+  if (present) {
+    await directory(root);
+    if (await exists(join(root, "index.json"))) return;
+  }
+  // Older rollbacks only contain a UUID. Never guess which custom memory
+  // directory they belong to, even if just one is present.
+  const prefix = rollbackPrefix + memoryKey(root) + "-";
+  const candidates = (await readdir(parent)).filter(name => name.startsWith(prefix) ||
+    /^\.whalelife-memory-rollback-[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(name));
+  if (!candidates.length) return;
+  const stop = "检测到未完成的记忆恢复，已停止初始化以免创建空白记忆。请保留并核对回滚目录和恢复前备份：" + join(parent, candidates[0]);
+  // A container or another writer may already have recreated the root.
+  if (present || candidates.length !== 1 || !candidates[0].startsWith(prefix)) throw Error(stop);
+  const match = /^([a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})-[a-f0-9]{24}$/.exec(candidates[0].slice(prefix.length));
+  if (!match) throw Error(stop);
+  const rollback = join(parent, candidates[0]), stage = join(parent, restorePrefix + match[1]);
+  try {
+    const current = await directoryIdentity(rollback);
+    const staged = await directoryIdentity(stage);
+    if (memoryRollbackPath(root, match[1], current, staged) !== rollback) throw Error("恢复目录已变化");
+    for (const name of ["index.json", "facts.md"]) {
+      const info = await lstat(join(rollback, name));
+      if (!info.isFile() || info.nlink !== 1) throw Error("原记忆不完整");
+    }
+    parseSessionIndex(await readFile(join(rollback, "index.json"), "utf8"));
+    await renameDirectory(rollback, root, current);
+  } catch (error: any) {
+    throw Error(stop + "（" + error.message + "）", { cause: error });
+  }
+  logger.warn("上次记忆恢复中断，已还原原记忆并保留未安装的副本", { stage });
+}
+async function checkedTreeEntry(path: string) {
+  const info = await lstat(path);
+  if (info.isSymbolicLink() || (!info.isDirectory() && (!info.isFile() || info.nlink !== 1)))
+    throw Error("记忆中不允许链接或特殊文件");
+  return info;
+}
 async function regularTree(folder: string): Promise<string[]> {
   const result: string[] = [];
   for (const entry of await readdir(folder, { withFileTypes: true })) {
-    const path = join(folder, entry.name),
-      info = await lstat(path);
-    if (
-      info.isSymbolicLink() ||
-      (!info.isDirectory() && (!info.isFile() || info.nlink !== 1))
-    )
-      throw Error("记忆中不允许链接或特殊文件");
+    const path = join(folder, entry.name);
+    const info = await checkedTreeEntry(path);
     if (info.isDirectory()) result.push(...(await regularTree(path)));
     else result.push(path);
   }
@@ -222,6 +276,7 @@ export class Memory {
     return join(this.root, "summaries", id + ".md");
   }
   async init() {
+    await recoverInterruptedRestore(resolve(this.root), this.logger);
     for (const dir of ["sessions", "summaries", "personas"])
       await directory(join(this.root, dir));
     try {
@@ -741,11 +796,18 @@ export class Memory {
         if (e.code !== "ENOENT") throw e;
       }
       if (raw && !raw.endsWith("\n")) {
+        const tailStart = raw.lastIndexOf("\n") + 1;
+        let complete = true;
         try {
-          JSON.parse(raw.slice(raw.lastIndexOf("\n") + 1));
-          await appendFile(file, "\n");
-        } catch {
-          await atomic(file, raw.slice(0, raw.lastIndexOf("\n") + 1));
+          JSON.parse(raw.slice(tailStart));
+        } catch (error) {
+          if (!(error instanceof SyntaxError)) throw error;
+          complete = false;
+        }
+        // A failed separator write must leave the complete record intact.
+        if (complete) await appendFile(file, "\n");
+        else {
+          await atomic(file, raw.slice(0, tailStart));
           this.logger.warn("修复 JSONL 尾部", { file });
         }
       }
@@ -811,18 +873,29 @@ export class Memory {
     }
   }
   async status() {
-    const files = await regularTree(join(this.root, "sessions"));
-    const stats = await Promise.all(files.map((f) => stat(f)));
-    return {
-      files: new Set(
-        files.map((file) =>
-          relative(join(this.root, "sessions"), file)
-            .split(sep)[0]
-            .replace(/\.jsonl$/, ""),
-        ),
-      ).size,
-      bytes: stats.reduce((n, s) => n + s.size, 0),
-      updatedAt: new Date().toISOString(),
-    };
+    const root = join(this.root, "sessions");
+    const sessions = new Set<string>();
+    let bytes = 0;
+    async function scan(folder: string, session?: string): Promise<void> {
+      for (const name of await readdir(folder)) {
+        const path = join(folder, name);
+        const id = session ?? name.replace(/\.jsonl$/, "");
+        try {
+          const info = await checkedTreeEntry(path);
+          if (info.isDirectory()) await scan(path, id);
+          else if (!atomicTempName.test(name)) {
+            sessions.add(id);
+            bytes += info.size;
+          }
+        } catch (error) {
+          // Only live statistics tolerate a listed child vanishing during a
+          // rename or deletion. The sessions root and migration stay strict.
+          if (storageErrorCode(error) !== "ENOENT") throw error;
+        }
+      }
+    }
+    await checkedTreeEntry(root);
+    await scan(root);
+    return { files: sessions.size, bytes, updatedAt: new Date().toISOString() };
   }
 }

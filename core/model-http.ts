@@ -3,6 +3,7 @@
  * Additional terms under AGPLv3 Section 7: see LICENSE-ADDITIONAL.
  */
 import { ProxyAgent } from "undici";
+import { networkFetch } from "./network-proxy.ts";
 import { glmRateLimitReason } from "./glm-compat.ts";
 import { claudeModelListHeaders } from "./claude-compat.ts";
 import { randomUUID } from "node:crypto";
@@ -332,12 +333,11 @@ export async function withModelResponse<T>(
         signal,
         ...(dispatcher ? { dispatcher } : {}),
       };
-      capture?.prepared(provider.base_url.replace(/\/+$/, "") + endpoint, init);
+      const address = provider.base_url.replace(/\/+$/, "") + endpoint;
+      capture?.prepared(address, init);
       capture?.transport();
-      response = await fetch(
-        provider.base_url.replace(/\/+$/, "") + endpoint,
-        init,
-      );
+      // provider 没填 proxy_url 时回落到全局出网代理；两者都没有则直连。
+      response = dispatcher ? await fetch(address, init) : await networkFetch(address, init);
       capture?.received(response);
     } catch {
       checkAbort();

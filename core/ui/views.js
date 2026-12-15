@@ -17,6 +17,7 @@ import { bindManagementIcons } from "./plugin-store.js";
 import { renderContextMeter } from "./context.js";
 import { bindHostUpdate, hostUpdateContent } from "./host-updates.js";
 import { bindConsoleAccess, consoleAccessContent, refreshConsoleAccess, setStartupControlsBusy } from "./console-access.js";
+import { bindNetworkSettings, networkSettingsContent } from "./network-settings.js";
 import { bindPluginUpdateCheck, checkPluginsButton, checkPluginsStatus } from "./plugin-updates.js";
 
 const typeIcon = (type) =>
@@ -104,11 +105,14 @@ export function renderOverview(app) {
  <div class="pref-row"><div class="pref-info"><label class="pref-title" for="open-browser-on-start">启动时自动打开控制台</label>
  <small class="pref-description" id="open-browser-help">启动 WhaleLife 时，在这台电脑上打开网页。</small></div>
  <div class="pref-action"><input class="pref-toggle" id="open-browser-on-start" type="checkbox" role="switch" aria-describedby="open-browser-help" ${(app.pendingOpenBrowser ?? c.openBrowserOnStart) !== false ? "checked" : ""} ${app.pendingOpenBrowser !== undefined ? "disabled" : ""}></div></div>
- <div data-console-access>${consoleAccessContent(app)}</div></fieldset></div></section>`;
+ <div data-console-access>${consoleAccessContent(app)}</div></fieldset></div></section>
+ <section class="panel startup-preference network-panel" aria-labelledby="network-preferences-title"><div class="panel-header" role="button" tabindex="0" aria-expanded="false" aria-controls="network-panel-body"><h2 id="network-preferences-title">网络代理与下载源</h2><span class="panel-chevron" aria-hidden="true"></span></div>
+ <div class="panel-body" id="network-panel-body" hidden><fieldset><div data-network-proxy>${networkSettingsContent(app)}</div></fieldset></div></section>`;
 }
 export function bindOverview(app) {
   bindHostUpdate(app);
   bindConsoleAccess(app);
+  bindNetworkSettings(app);
   const toggle = app.content.querySelector("#open-browser-on-start");
   toggle.onchange = async () => {
     if (app.pendingOpenBrowser !== undefined || app.consoleAccess?.saving) return;

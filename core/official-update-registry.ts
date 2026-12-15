@@ -2,50 +2,20 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Additional terms under AGPLv3 Section 7: see LICENSE-ADDITIONAL.
  */
-import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { isDeepStrictEqual } from "node:util";
 import type { PackageEntry, PackageRelease } from "./official-plugins.ts";
 import { parseHostRange } from "./package-host-range.ts";
+import { marketAsset, marketMetadata } from "./market-download.ts";
 import { validPluginId } from "./plugin-state.ts";
 
-const market = "https://raw.githubusercontent.com/iinukami/whalelife/main/market/";
 const digest = /^[a-f0-9]{64}$/;
 const version = /^(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})$/;
 const stableVersion = (v: unknown) => typeof v === "string" && version.test(v);
 const local: { plugins: PackageEntry[] } = JSON.parse(await readFile(new URL("../market/official-releases.json", import.meta.url), "utf8"));
 
-async function published(file: string, signal: AbortSignal, limit: number) {
-  const response = await fetch(market + file, { redirect: "error", cache: "no-store", credentials: "omit",
-    referrerPolicy: "no-referrer", signal: AbortSignal.any([signal, AbortSignal.timeout(12_000)]) });
-  if (!response.ok || !response.body) {
-    await response.body?.cancel();
-    throw Error("暂时无法核对主仓的官方发行记录，请稍后重试。");
-  }
-  const reader = response.body.getReader(), blocks: Uint8Array[] = [];
-  let size = 0;
-  try {
-    for (;;) {
-      const chunk = await reader.read();
-      if (chunk.done) return Buffer.concat(blocks);
-      size += chunk.value.length;
-      if (size > limit) { await reader.cancel(); throw Error("主仓的发行资料超过大小限制。"); }
-      blocks.push(chunk.value);
-    }
-  } finally { reader.releaseLock(); }
-}
-
 export async function readOfficialInventory(sha256: string, signal: AbortSignal) {
-  if (!digest.test(sha256)) throw Error("官方文件清单摘要无效。");
-  const file = "inventories/" + sha256 + ".json";
-  let bytes: Buffer;
-  try { bytes = await readFile(new URL("../market/" + file, import.meta.url)); }
-  catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-    bytes = await published(file, signal, 32 * 1024 ** 2);
-  }
-  if (createHash("sha256").update(bytes).digest("hex") !== sha256) throw Error("官方文件清单 SHA-256 校验失败。");
-  return bytes;
+  return marketAsset("inventory", sha256, signal);
 }
 
 function validAsset(asset: any, repo: string) {
@@ -154,7 +124,7 @@ export async function readOfficialUpdateEntries(signal: AbortSignal) {
 }
 
 export async function readOfficialRegistry(signal: AbortSignal): Promise<Record<string, any>> {
-  const bytes = await published("official-releases.json", signal, 2 * 1024 ** 2);
+  const bytes = await marketMetadata("official-releases.json", signal);
   const registry = JSON.parse(bytes.toString("utf8"));
   if (!registry || typeof registry !== "object" || Array.isArray(registry)) throw Error("官方发行清单格式无效。");
   return registry;

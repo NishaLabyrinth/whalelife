@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import type { BigIntStats } from "node:fs";
 import { cp, lstat, mkdir, mkdtemp, open, readFile, readdir, rename, rm, rmdir, unlink, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { directoryAt } from "./instance-directory.ts";
+import { directoryAt, directoryIdentity, renameDirectory } from "./instance-directory.ts";
 
 const area = ".whalelife-updates";
 const format = "whalelife.host-backup/1";
@@ -72,6 +72,7 @@ export async function prepareHostBackup(root: string, slot?: string) {
   if (await stat(committed)) throw Error("上次本体更新的资料备份尚待处理。");
   // The original 0.1.1 manager can still be finishing cleanup of its own staging area.
   const base = await mkdtemp(join(parent, slot ? ".backup-slot-preparing-" : ".backup-preparing-"));
+  const identity = await directoryIdentity(base);
   await writeFile(join(base, "owner"), format, { flag: "wx", mode: 0o600 });
   await mkdir(join(base, "saved"));
   await mkdir(join(base, "displaced"));
@@ -95,7 +96,7 @@ export async function prepareHostBackup(root: string, slot?: string) {
   }
   // The supervisor cannot start the trial until this manifest is complete.
   await writeFile(join(base, "items.json"), JSON.stringify(items), { flag: "wx", mode: 0o600 });
-  await rename(base, committed);
+  await renameDirectory(base, committed, identity);
 }
 
 function unchanged(before: BigIntStats, after: BigIntStats) {

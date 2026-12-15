@@ -8,7 +8,7 @@ import { cp, link, lstat, mkdir, mkdtemp, open, readdir, readFile, rename, rm, r
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createGunzip } from "node:zlib";
-import { directoryAt } from "./instance-directory.ts";
+import { directoryAt, renameDirectory } from "./instance-directory.ts";
 import { recoverReplacementDirectories, replacementIdentity, replacementFormat, replacementName,
   retireReplacement, type ReplacementJournal } from "./plugin-replacement-recovery.ts";
 
@@ -516,13 +516,14 @@ export async function replaceOfficialFiles(root: string, oldSpec: OfficialPackag
     const base = join(root, directory);
     if (!await directoryAt(root, directory)) throw Error("原版本程序文件缺失，无法安全更新。");
     const {independent} = await replacementPaths(root, base, oldFiles, next.inventory);
+    const identities = new Map(independent.map(child => [child.path, child.identity]));
     const stage = join(next.cache, replacementName(directory));
     const original = join(stage, "original"), candidate = join(stage, "candidate"), failed = join(stage, "trial");
     const children = new Set<string>();
     let displaced = false, published = false, childSource = candidate;
     let disposition: "pending" | "committed" | "restored" = "pending";
     let cleanupWarning = "";
-    let trialIdentity = "";
+    let trialIdentity = "", oldIdentity = "";
     const removeBackup = async (keepTrial = false) => {
       const archive = await retireReplacement(stage, next.cache, keepTrial);
       if (keepTrial) cleanupWarning = "试运行文件有其他改动，已将副本保留在 " + archive;
@@ -532,7 +533,7 @@ export async function replaceOfficialFiles(root: string, oldSpec: OfficialPackag
       if (published) {
         if (await directoryAt(root, directory) !== base || await replacementIdentity(base) !== trialIdentity)
           throw Error("更新后目标目录发生变化，已保留更新前备份：" + original);
-        await rename(base, failed);
+        await renameDirectory(base, failed, trialIdentity);
         published = false;
         childSource = failed;
       }
@@ -541,12 +542,12 @@ export async function replaceOfficialFiles(root: string, oldSpec: OfficialPackag
         if (!await directoryAt(childSource, parent)) throw Error("独立子插件的父目录已变化：" + path);
         await directoryAt(original, parent, true);
         await vacant(join(original, path));
-        await rename(join(childSource, path), join(original, path));
+        await renameDirectory(join(childSource, path), join(original, path), identities.get(path)!);
         children.delete(path);
       }
       await directoryAt(root, directory.slice(0, directory.lastIndexOf("/")));
       await vacant(base);
-      await rename(original, base);
+      await renameDirectory(original, base, oldIdentity);
       displaced = false;
     };
     await mkdir(stage);
@@ -554,7 +555,7 @@ export async function replaceOfficialFiles(root: string, oldSpec: OfficialPackag
     try {
       await mkdir(candidate);
       trialIdentity = await replacementIdentity(candidate);
-      const oldIdentity = await replacementIdentity(base);
+      oldIdentity = await replacementIdentity(base);
       const journal: ReplacementJournal = {
         format: replacementFormat, transactionId, old: oldFiles, next: newFiles, oldIdentity, trialIdentity,
         stageIdentity: await replacementIdentity(stage), parentIdentity: await replacementIdentity(dirname(base)), children: independent,
@@ -562,10 +563,9 @@ export async function replaceOfficialFiles(root: string, oldSpec: OfficialPackag
       await writeFile(join(stage, "transaction.json"), JSON.stringify(journal), { flag: "wx", mode: 0o600, flush: true });
       await readPackage(next.archive, candidate, next.inventory);
       if (!await directoryAt(root, directory) || await replacementIdentity(base) !== oldIdentity) throw Error("更新前插件路径已变化。");
-      await rename(base, original);
+      await renameDirectory(base, original, oldIdentity);
       displaced = true;
       const retained = await replacementPaths(root, original, oldFiles, next.inventory);
-      const identities = new Map(independent.map(child => [child.path, child.identity]));
       if (independent.length !== retained.independent.length || retained.independent.some(child => identities.get(child.path) !== child.identity))
         throw Error("更新前独立子插件目录已变化。");
       const stamps = new Map<string, string>();
@@ -578,7 +578,7 @@ export async function replaceOfficialFiles(root: string, oldSpec: OfficialPackag
         const target = join(candidate, path);
         await directoryAt(candidate, path.slice(0, path.lastIndexOf("/")), true);
         await vacant(target);
-        await rename(join(original, path), target);
+        await renameDirectory(join(original, path), target, child.identity);
         children.add(path);
       }
       for (const [path, stamp] of stamps) {
@@ -588,7 +588,7 @@ export async function replaceOfficialFiles(root: string, oldSpec: OfficialPackag
           (await inspectTree(stage, { ...newFiles, directory: "candidate" }, next.inventory)).state !== "installed")
         throw Error("切换前新版文件已变化。");
       await vacant(base);
-      await rename(candidate, base);
+      await renameDirectory(candidate, base, trialIdentity);
       published = true;
       return {
         get cleanupWarning() { return cleanupWarning; },

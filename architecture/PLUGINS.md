@@ -156,6 +156,10 @@ export function apply(ctx: Context) {
 
 宿主 config.json 可选 plugin_runtime：startupTimeoutMs 默认15000、callTimeoutMs 默认600000、heartbeatTimeoutMs 默认5000、stopTimeoutMs 默认1000、maxOldGenerationSizeMb 默认256。时间单位毫秒，堆单位MiB；长请求按业务需要配置宿主时限，外部请求仍应设置自己的超时。调用时限覆盖工具、事件、服务及页面处理，包含响应已结束但处理器仍未返回的情况。停用先取消和撤销入口，清理超时后终止进程；这些是执行保护，不是插件额度或预算管理。
 
+插件进程冷启动由 `startupTimeoutMs` 限时。执行线程就绪后开始检查心跳，插件导入和初始化仍受启动总时限约束。默认心跳间隔为 500 ms，失联时限仍为 5 秒。自定义较短时限时，间隔自动取 500 ms 和失联时限五分之一中较小的值（向下取整到毫秒）。同步调用等待回包时沿用同一心跳计划。过短的失联时限可能把系统调度延迟或同步计算当作卡死。
+
+通过 `ctx.provide` 提供服务时，主干会跳过内容和引用均未变化的普通对象快照。异步方法完成时仍会同步字段变化。带计算属性、类实例等无法安全判断变化的服务保留完整同步。服务可包含 `ready` 等 Promise 字段，字段的完成通知不会反复触发服务同步。建议把大块数据留在插件内部，通过方法按需读取。
+
 ## 设置页与独立页面
 
 ```ts
@@ -205,6 +209,7 @@ QQ接入只需由QQ插件会话在**父插件**plugin.yaml加入上述声明，Q
 | --- | --- |
 | `ctx.models.list(type?)` | 读取已启用且配置有效的模型元数据；包含配置ID、名称、类型、提供商ID、上下文上限及callable；不返回密钥/连接凭据 |
 | `ctx.models.connection(id)` | 后端读取指定模型的独立连接快照，包括协议、地址、密钥、代理、超时、参数、用途及上下文/向量维度；不发起模型请求 |
+| `ctx.modelPresets?.register(preset)` | 在控制台新增连接时提供[模型服务预设](#模型服务预设)，返回撤销函数 |
 | `ctx.personas.list()` | 读取人格ID、名称、专用模型配置ID；不修改当前Web人格 |
 | `ctx.llm.chat({model,messages,signal?,...})` | 使用明确选择的对话模型配置ID，返回text/toolCalls/usage；不隐式添加人格、记忆或执行工具 |
 | `ctx.sessions.list()` | 已存在的未删除会话ID、名称、更新时间 |
@@ -227,6 +232,43 @@ connection(id) 每次重新读取有效配置，拒绝不存在、停用或类�
 `runTransient` 是兼容新增入口，使用前检查 `typeof ctx.sessions.runTransient === "function"`，旧宿主缺少时明确提示，不能回退到会污染历史的run。临时输入带真实插件来源及“不是真人发言”的明确标记，协议层使用user消息开启新一轮，但不保存为user历史。协议角色不代表实际来源。人格、既有记忆、权限、工具、取消、上下文预算、流式回调及用量沿用同一链路。结束/失败/取消后不进入原始聊天、未来历史、记忆候选或摘要材料。普通run和Web聊天默认持久化行为不变。
 
 未指定下述 `task` 选项时，该入口仅改变输入持久化：助手最终文字及明确记录的实际业务经历默认仍按原契约保存；若显式调用registerTransient工具，另遵循本文技术执行的临时工具契约。自动工具投影仅供审计，不作日常回忆。返回值仍是Promise<string>；没有最终文字仍会报错，取消仍是取消，不因此被主干算作成功。角色实际决定由插件用recordExperience记录。插件的静默结束流程、是否执行及后续策略不由此入口代办。
+
+### 模型服务预设
+
+网关插件可以在「模型服务 → 对话 → 新增」等入口提供一张带插件来源的卡片。使用包公开导出的 `Context` 和 `ModelPreset` 类型。此接口可选，无需在清单的 `depends` 中填写。旧主干没有该接口，用户仍可手工添加自定义连接。
+
+```ts
+import type { Context, ModelPreset } from "whalelife";
+
+export function apply(ctx: Context) {
+  const preset: ModelPreset = {
+    id: "gateway",
+    label: "示例网关",
+    types: ["chat", "embedding"],
+    protocol: "openai-compatible",
+    baseUrl: "http://127.0.0.1:8080/v1",
+    mark: "G",
+    note: "请先启动网关，再获取模型列表。"
+  };
+  ctx.modelPresets?.register(preset);
+}
+```
+
+用户选择卡片后会看到一份新连接草稿，名称、协议和地址已填好，密钥为空。请使用 **WhaleLife 主机可访问** 的地址。用户核对地址后自行填写密钥、获取模型、勾选并保存。打开列表和选择卡片不会访问模型服务、保存配置或切换当前模型。
+
+| 字段 | 约定 |
+| --- | --- |
+| `id` | 插件内唯一，1–80 位，英文字母或数字开头，其余可用英文字母、数字、点、短横线、下划线 |
+| `label` | 预设名称，最多 80 字符 |
+| `types` | 需要展示卡片的类型，非空且不重复。可用 `chat`、`embedding`、`rerank`、`image`、`stt`、`tts`、`custom` |
+| `protocol` | 参照现有连接协议。主干支持 `openai-compatible` 和仅用于嵌入的 `dashscope` 获取模型列表。其他协议由插件解释，模型手动添加 |
+| `baseUrl` | 完整 HTTP 或 HTTPS 根地址，最多 2048 字符，不含账号、密码、查询参数或片段 |
+| `mark`、`note` | 可选的图标文字和说明，分别最多 4 和 240 字符。展示文本按 UTF-16 长度校验 |
+
+- 预设只接受表内字段。请勿在任何字段中放密钥或其他私密数据。插件归属由主干标注，注册接口不接收凭据、请求头或取模型的回调。
+- 每个插件实例最多同时注册 32 项。字段无效或本实例内 ID 重复会同步抛错。不同插件及内置卡片可以同 ID，互不覆盖。注册时复制数据，插件成功启动后才展示。
+- 需要提前撤下或更新预设时，保留 `const remove = ctx.modelPresets?.register(preset)` 返回的函数，先 `await remove?.()` 再重新注册。重复撤销不会影响新预设。插件停用、卸载、故障或重载时旧实例入口自动撤下，已保存的连接和模型继续保留。依赖插件运行的网关仍需该插件在线。
+- 本地验证可运行 `node --test tests/model-presets.test.ts tests/model-presets-integration.test.ts tests/model-ui.test.ts`。集成测试使用隔离插件和本机模拟网关。
 
 ### 首笔临时任务资料与工具排除
 

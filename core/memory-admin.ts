@@ -28,12 +28,14 @@ import {
 } from "node:path";
 import {
   indexSessionMeta,
+  memoryRollbackPath,
   parseSessionIndex,
   atomic,
   Memory,
   type SessionIndex,
 } from "./memory.ts";
 import type { Logger } from "./logger.ts";
+import { directoryIdentity, renameDirectory } from "./instance-directory.ts";
 import { routingReceipt } from "./channel-history.ts";
 import { legacyToolPreviews, MemoryEngine, validateMemoryState } from "./memory-engine.ts";
 import { diaryContext, type DiaryContext, type DiaryEntry } from "./memory-diary.ts";
@@ -1009,7 +1011,6 @@ export class MemoryAdmin {
   }
   private async copyTree(source: string, target: string) {
     const tree = await inventory(source);
-    await mkdir(target);
     for (const folder of tree.directories.sort(
       (a, b) => a.split("/").length - b.split("/").length,
     ))
@@ -1086,7 +1087,7 @@ export class MemoryAdmin {
       valid: true,
     };
   }
-  private async cleanup(folder: string, parent: string) {
+  private async cleanup(folder: string, parent: string, expected: string) {
     const target = resolve(folder),
       base = resolve(parent);
     if (
@@ -1098,6 +1099,11 @@ export class MemoryAdmin {
     )
       throw new MemoryAdminError("临时目录清理路径无效");
     await directoryChain(base);
+    const current = await directoryIdentity(target).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== "ENOENT") throw error;
+    });
+    if (!current) return;
+    if (current !== expected) throw new MemoryAdminError("临时目录已被替换，未清理");
     await rm(target, { recursive: true, force: true });
   }
   private async createBackup(kind: Manifest["kind"]) {
@@ -1106,7 +1112,10 @@ export class MemoryAdmin {
     const folder = join(this.backupRoot, id),
       temp = join(this.backupRoot, `.pending-${randomUUID()}`);
     await mkdir(temp);
+    const identity = await directoryIdentity(temp);
+    let published = false;
     try {
+      await mkdir(join(temp, "data"));
       const copied = await this.copyTree(this.root, join(temp, "data"));
       const manifest: Manifest = {
         version: 1,
@@ -1124,7 +1133,8 @@ export class MemoryAdmin {
         JSON.stringify(manifest, null, 2) + "\n",
         { flag: "wx", mode: 0o600 },
       );
-      await rename(temp, folder);
+      await renameDirectory(temp, folder, identity);
+      published = true;
       this.logger.info("记忆备份完成", {
         id,
         files: manifest.files.length,
@@ -1133,7 +1143,7 @@ export class MemoryAdmin {
       });
       return this.info(manifest);
     } finally {
-      await this.cleanup(temp, this.backupRoot).catch((error) =>
+      if (!published) await this.cleanup(temp, this.backupRoot, identity).catch((error) =>
         this.logger.warn("备份临时目录清理失败", { error }),
       );
     }
@@ -1358,14 +1368,12 @@ export class MemoryAdmin {
           );
         await this.ensureRoots(true);
         const manifest = await this.manifest(input?.id);
-        const stage = join(
-            dirname(this.root),
-            `.whalelife-memory-restore-${randomUUID()}`,
-          ),
-          rollback = join(
-            dirname(this.root),
-            `.whalelife-memory-rollback-${randomUUID()}`,
-          );
+        const token = randomUUID();
+        const stage = join(dirname(this.root), `.whalelife-memory-restore-${token}`);
+        const current = await directoryIdentity(this.root);
+        await mkdir(stage);
+        const staged = await directoryIdentity(stage);
+        const rollback = memoryRollbackPath(this.root, token, current, staged);
         let moved = false,
           installed = false;
         try {
@@ -1424,14 +1432,14 @@ export class MemoryAdmin {
             }
           }
           const safety = await this.createBackup("before-restore");
-          await rename(this.root, rollback);
+          await renameDirectory(this.root, rollback, current);
           moved = true;
           try {
-            await rename(stage, this.root);
+            await renameDirectory(stage, this.root, staged);
             installed = true;
           } catch (error) {
             try {
-              await rename(rollback, this.root);
+              await renameDirectory(rollback, this.root, current);
               moved = false;
             } catch (rollbackError) {
               recoveryRequired = true;
@@ -1440,7 +1448,7 @@ export class MemoryAdmin {
                 rollbackError,
               });
               throw new MemoryAdminError(
-                "恢复及回滚未完成，原记忆目录已保留，请查看日志进行人工恢复",
+                "恢复及回滚未完成，已保留原记忆和安全备份。请解除文件占用后重启，若仍失败请查看日志核对回滚目录",
                 500,
               );
             }
@@ -1458,12 +1466,12 @@ export class MemoryAdmin {
             personas_restored: manifest.includes_personas,
           };
         } finally {
-          if (!recoveryRequired)
-            await this.cleanup(stage, dirname(this.root)).catch((error) =>
+          if (!recoveryRequired && !installed)
+            await this.cleanup(stage, dirname(this.root), staged).catch((error) =>
               this.logger.warn("恢复临时目录清理失败", { error }),
             );
           if (moved && installed)
-            await this.cleanup(rollback, dirname(this.root)).catch((error) =>
+            await this.cleanup(rollback, dirname(this.root), current).catch((error) =>
               this.logger.warn("旧记忆临时目录清理失败，自动备份仍保留", {
                 error,
               }),

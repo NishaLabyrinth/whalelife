@@ -13,6 +13,22 @@ export type OriginDetails = Pick<Origin, "platform" | "action">;
 export type Dispose = () => void | Promise<void>;
 export type Disposable = Dispose | { dispose: Dispose };
 
+/** Public connection defaults only. The host supplies the plugin identity. */
+export interface ModelPreset {
+  id: string;
+  label: string;
+  types: readonly ModelChoice["type"][];
+  protocol: string;
+  baseUrl: string;
+  mark?: string;
+  note?: string;
+}
+
+export interface ModelPresetsAPI {
+  /** Adds a new-connection option while this plugin instance is active. */
+  register(preset: ModelPreset): Dispose;
+}
+
 /** One optional provider instance. Invalidated on provider loss, unsubscribe or consumer stop. */
 export interface OptionalService<T> {
   readonly service: T;

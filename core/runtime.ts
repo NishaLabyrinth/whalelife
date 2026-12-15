@@ -15,6 +15,8 @@ import { PluginEvents } from "./plugin-events.ts";
 import { PluginProcess, pluginRuntimeOptions, type PluginRuntimeOptions } from "./plugin-process.ts";
 import { assertPluginCompatibility, PLUGIN_API_VERSION } from "./plugin-compatibility.ts";
 import { OptionalServices } from "./optional-services.ts";
+import { normalizeModelPreset } from "./model-config.ts";
+import type { ModelPreset, ModelPresetsAPI } from "./plugin-api.ts";
 export class Runtime {
   bus = new Cordis();
   records = new Map<string, any>();
@@ -65,6 +67,15 @@ export class Runtime {
       ({ id, manifest, status, error }) => ({ ...manifest, id, status, error,
         enabled: manifest.builtin || this.pluginState.enabled(id), apiVersion: manifest.apiVersion ?? "1.x" }),
     );
+  }
+  listModelPresets(): (ModelPreset & { owner: string })[] {
+    const result: (ModelPreset & { owner: string })[] = [];
+    for (const record of this.records.values()) {
+      if (record.status !== "active" || record.controller?.signal.aborted || !record.modelPresets) continue;
+      for (const preset of record.modelPresets.values())
+        result.push({ ...preset, types: [...preset.types], owner: record.id });
+    }
+    return result;
   }
   async builtin(id: string, value: any, setup?: (ctx: any) => any) {
     return this.load(
@@ -370,8 +381,25 @@ export class Runtime {
         await mkdir(join(target, ".."), { recursive: true });
         await atomic(target, JSON.stringify(value, null, 2));
       };
+      // Each instance owns its entries, even across reloads of the same plugin ID.
+      const modelPresets: ModelPresetsAPI = {
+        register(input) {
+          alive();
+          const preset = normalizeModelPreset(input);
+          if (!record.modelPresets) {
+            record.modelPresets = new Map<string, ModelPreset>();
+            controller.signal.addEventListener("abort", () => record.modelPresets.clear(), { once: true });
+          }
+          const entries: Map<string, ModelPreset> = record.modelPresets;
+          if (entries.has(preset.id)) throw Error("本插件已注册同名模型预设 ID");
+          if (entries.size >= 32) throw Error("每个插件最多同时注册 32 个模型预设");
+          entries.set(preset.id, preset);
+          return () => { if (entries.get(preset.id) === preset) entries.delete(preset.id); };
+        },
+      };
       const ctx: any = {
         get,
+        modelPresets: Object.freeze(modelPresets),
         optional: (name: string, listener: any) => {
           alive();
           return native.effect(() => this.optionalServices.watch(record, name, listener, (error) => {

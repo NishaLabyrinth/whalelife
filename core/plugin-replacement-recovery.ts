@@ -3,8 +3,9 @@
  * Additional terms under AGPLv3 Section 7: see LICENSE-ADDITIONAL.
  */
 import { randomUUID } from "node:crypto";
-import { lstat, readFile, readdir, rename, rm } from "node:fs/promises";
+import { lstat, readFile, readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
+import { directoryIdentity as replacementIdentity, renameDirectory } from "./instance-directory.ts";
 import { directoryAt, validPackagePath, verifyReplacementTree, type OfficialPackageSpec } from "./official-package-files.ts";
 
 export const replacementFormat = "whalelife.plugin-replacement/1";
@@ -21,12 +22,7 @@ const allowedFiles = new Set(["original", "candidate", "trial", "transaction.jso
 const text = (error: unknown) => error instanceof Error ? error.message : String(error);
 export const replacementName = (directory: string) => "updating-" + directory.replaceAll("/", ".");
 
-export async function replacementIdentity(path: string) {
-  const info = await lstat(path, { bigint: true });
-  if (!info.isDirectory() || info.isSymbolicLink() || !info.ino)
-    throw Error("无法确认更新目录身份：" + path);
-  return [info.dev, info.ino, info.birthtimeNs].join("/");
-}
+export { replacementIdentity };
 async function existingIdentity(path: string) {
   try { return await replacementIdentity(path); }
   catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return; throw error; }
@@ -65,7 +61,7 @@ function validate(j: ReplacementJournal) {
 /** A quarantined trial can contain unrecognized local changes. Only the cleanup prefix is eligible for deletion. */
 export async function retireReplacement(stage: string, cache: string, quarantine = false) {
   const target = join(cache, (quarantine ? "settled-" : "cleanup-plugin-") + randomUUID());
-  await rename(stage, target);
+  await renameDirectory(stage, target, await replacementIdentity(stage));
   if (!quarantine) await rm(target, {recursive:true, force:true, maxRetries:3});
   return target;
 }
@@ -128,7 +124,7 @@ async function recoverOne(root: string, cache: string, name: string): Promise<Re
       }
     }
     if (committed && live !== j.trialIdentity) throw Error("已提交回执与实际安装目录不一致。");
-    const moved: string[] = [];
+    const moved: ReplacementJournal["children"] = [];
     for (const child of j.children) {
       const owner = async (tree: string | undefined) => {
         if (!tree || !await directoryAt(tree, child.path.slice(0, child.path.lastIndexOf("/")))) return;
@@ -137,19 +133,19 @@ async function recoverOne(root: string, cache: string, name: string): Promise<Re
       const [a, b] = await Promise.all([owner(oldTree), owner(newTree)]);
       if ((a && a !== child.identity) || (b && b !== child.identity) || (!a && !b) || (a && b) || (committed && !b))
         throw Error("无法唯一确认独立子插件：" + child.path);
-      if (b && !committed) moved.push(child.path);
+      if (b && !committed) moved.push(child);
     }
     if (cleaning && ((committed && live !== j.trialIdentity) || (!committed && live !== j.oldIdentity)))
       throw Error("临时清理目录和当前运行版本不一致。");
     if (!committed && oldTree === original) {
       let donor = newTree;
-      if (live === j.trialIdentity) { await rename(base, trial); donor = trial; }
-      for (const path of moved) {
+      if (live === j.trialIdentity) { await renameDirectory(base, trial, j.trialIdentity); donor = trial; }
+      for (const { path, identity } of moved) {
         await directoryAt(original, path.slice(0, path.lastIndexOf("/")), true);
-        await rename(join(donor!, path), join(original, path));
+        await renameDirectory(join(donor!, path), join(original, path), identity);
       }
       if (await existingIdentity(base)) throw Error("原安装路径出现了新目录，已保留现场。");
-      await rename(original, base);
+      await renameDirectory(original, base, j.oldIdentity);
     } else if (moved.length && !committed) throw Error("独立子插件仍在试运行目录，原目录已被移动。");
     const status = committed ? "committed" : "restored";
     let message = committed ? "已确认提交的新版。" : "已恢复更新前的插件程序和资料。";

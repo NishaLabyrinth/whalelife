@@ -22,12 +22,12 @@ export function pluginRuntimeOptions(input: PluginRuntimeOptions = {}) {
 export class PluginProcess {
   private child: ChildProcess;
   private peer: PluginRPC;
-  private lastPulse = Date.now();
+  private lastPulse = 0;
   private closing?: Promise<void>;
   private dead = false;
   private faulted = false;
   private ready: Promise<void>;
-  private watchdog: NodeJS.Timeout;
+  private watchdog?: NodeJS.Timeout;
   private endpoint?: PluginHttpEndpoint;
   private options: ReturnType<typeof pluginRuntimeOptions>;
   private onFault: (error: Error) => void;
@@ -36,15 +36,24 @@ export class PluginProcess {
     this.id = id; this.options = pluginRuntimeOptions(options); this.onFault = onFault;
     this.child = fork(fileURLToPath(new URL("./plugin-process-relay.ts", import.meta.url)), [], {
       execPath: process.execPath, execArgv: [], windowsHide: true, serialization: "advanced", stdio: ["ignore", "pipe", "pipe", "ipc"],
-      env: { ...process.env, WHALE_PLUGIN_HEAP_MB: String(this.options.maxOldGenerationSizeMb), WHALE_PLUGIN_CALL_TIMEOUT_MS: String(this.options.callTimeoutMs) },
+      env: { ...process.env,
+        WHALE_PLUGIN_HEAP_MB: String(this.options.maxOldGenerationSizeMb),
+        WHALE_PLUGIN_CALL_TIMEOUT_MS: String(this.options.callTimeoutMs),
+        WHALE_PLUGIN_HEARTBEAT_MS: String(Math.min(500, Math.floor(this.options.heartbeatTimeoutMs / 5))),
+      },
     });
     this.peer = new PluginRPC({ side: "host", timeout: this.options.callTimeoutMs, onFault: (error) => this.fault(error),
       transport: { send: (message) => { if (this.child.connected) this.child.send(message, (error) => { if (error && !this.closing) this.fault(error); }); else throw Error("插件执行进程已断开"); } } });
     let prepared!: () => void, failed!: (error: Error) => void;
     this.ready = new Promise((resolve, reject) => { prepared = resolve; failed = reject; }); void this.ready.catch(() => {});
     this.child.on("message", (message: any) => {
-      if (message.type === "ready") { this.lastPulse = Date.now(); prepared(); }
-      else if (message.type === "pulse") this.lastPulse = Date.now();
+      if (message.type === "ready") {
+        // start() covers process creation. Monitor from worker readiness, before plugin import.
+        this.lastPulse = performance.now();
+        if (!this.watchdog) this.checkHeartbeat();
+        prepared();
+      }
+      else if (message.type === "pulse") this.lastPulse = performance.now();
       else if (message.type === "fatal") this.fault(Error(message.error));
       else { try { this.peer.receive(message); } catch (error: any) { this.fault(error); } }
     });
@@ -52,8 +61,6 @@ export class PluginProcess {
     this.child.on("exit", (code, signal) => { this.dead = true; const error = Error(`插件 ${id} 进程退出（${signal ?? code}）`); failed(error); this.peer.close(error); if (!this.closing) this.fault(error); });
     const log = (level: "info" | "warn", chunk: Buffer) => { for (const line of chunk.toString().split(/\r?\n/)) if (line) ctx.logger[level]("插件输出", { plugin: id, text: line.slice(0, 4000) }); };
     this.child.stdout?.on("data", (chunk) => log("info", chunk)); this.child.stderr?.on("data", (chunk) => log("warn", chunk));
-    this.watchdog = setInterval(() => { if (!this.closing && Date.now() - this.lastPulse > this.options.heartbeatTimeoutMs) this.fault(Error("插件执行无响应，已切割")); }, Math.min(250, this.options.heartbeatTimeoutMs / 2));
-    this.watchdog.unref();
     const kernel = Object.freeze({
       ctx,
       get: (name: string, strict?: boolean) => this.peer.expose(ctx.get(name, strict)),
@@ -70,6 +77,13 @@ export class PluginProcess {
     this.peer.bind("kernel", kernel);
   }
   get pid() { return this.child.pid; }
+  private checkHeartbeat() {
+    if (this.closing || this.faulted || this.dead) return;
+    const remaining = this.options.heartbeatTimeoutMs - (performance.now() - this.lastPulse);
+    if (remaining <= 0) return this.fault(Error("插件执行无响应，已切割"));
+    // A pulse only advances the deadline. Re-arm once the old deadline is reached.
+    this.watchdog = setTimeout(() => this.checkHeartbeat(), Math.ceil(remaining)).unref();
+  }
   private fault(error: Error) {
     if (this.faulted || this.closing) return;
     this.faulted = true;
@@ -89,7 +103,7 @@ export class PluginProcess {
   close(immediate = false): Promise<void> {
     if (this.closing) return this.closing;
     this.closing = (async () => {
-      clearInterval(this.watchdog);
+      clearTimeout(this.watchdog);
       if (!this.dead && !immediate) {
         let timer: NodeJS.Timeout | undefined;
         try { await Promise.race([this.peer.call("entry", "stop"), new Promise<void>((r) => { timer = setTimeout(r, this.options.stopTimeoutMs); })]); }

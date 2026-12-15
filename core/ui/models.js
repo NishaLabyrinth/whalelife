@@ -500,7 +500,9 @@ function renderEditor(app, d) {
     <div class="connection-settings"><div class="settings-section-title"><h3>设置</h3><span id="draft-state">${d.dirty ? "有未保存的修改" : "已保存"}</span></div>
     ${d.repair ? '<div class="configuration-warning repair-note">旧记录已保留。请选择正确的服务类型并填写该服务的 Key；旧 DeepSeek 密钥不会转移到新地址。</div>' : ""}
     ${d.revision !== app.state.config.revision ? '<div class="configuration-warning repair-note">已保存的配置发生了变化。当前未保存的内容仍保留；请先放弃修改，再根据最新配置重新编辑。</div>' : ""}
-    <div class="service-notice">${icon("info")}<p>${e(t?.note || "选择要连接的服务，然后填写实际模型名称。")}</p></div>
+    <div class="service-notice">${icon("info")}<p>${d.preset
+      ? `预设由插件 <bdi>${e(d.preset.owner)}</bdi> 提供，请核对服务地址后再填写密钥。${d.preset.note ? `<br>插件说明 · ${e(d.preset.note)}` : ""}`
+      : e(t?.note || "选择要连接的服务，然后填写实际模型名称。")}</p></div>
     ${renderConnectionModels(app, d)}
     ${renderCachePanel(app, d, existing)}
     ${renderCompatibility(app, d)}
@@ -732,7 +734,7 @@ function leaveDraft(app, action) {
   const leave = () => {
     app.state.modelDraft?.compatibilityRun?.abort();
     app.state.modelDraft?.cacheDiagnostics?.controller?.abort();
-    action();
+    return action();
   };
   if (!app.state.modelDraft?.dirty) return leave();
   app.dialog(
@@ -852,12 +854,14 @@ export function bindModels(app) {
     if (!t) return;
     capture(form, d);
     d.compatibilityRun?.abort();
-    if (d.isNew && d.type === "chat" && previousTemplate) {
-      const before = providerLabel(previousTemplate);
+    if (d.isNew && (d.type === "chat" || d.preset) && previousTemplate) {
+      const before = d.preset?.label || providerLabel(previousTemplate);
       const after = providerLabel(t);
+      const label = types.find(([id]) => id === d.type)[1];
       if (d.providerName === before) d.providerName = after;
-      if (d.name === `${before} 对话`) d.name = `${after} 对话`;
+      if (d.name === `${before} ${label}`) d.name = `${after} ${label}`;
     }
+    delete d.preset;
     d.protocol = t.protocol;
     d.base_url = t.base_url;
     d.api_key = "";
@@ -1173,7 +1177,7 @@ async function probe(app, form, d, detectDimensions) {
 }
 function chooseTemplate(app) {
   const type = app.state.modelFilter;
-  const label = type === "embedding" ? "嵌入" : "对话";
+  const label = types.find(([id]) => id === type)[1];
   app.dialog(
     `新增${label}配置`,
     `<p class="template-intro">选择提供${label}模型的服务，然后填写连接参数。</p><div class="service-template-grid${type === "chat" ? " chat-templates" : ""}">${templatesFor(
@@ -1183,42 +1187,78 @@ function chooseTemplate(app) {
         (t, index) =>
           `<button type="button" class="service-template" data-template="${t.id}"${index === 0 ? " autofocus" : ""}><span aria-hidden="true" class="connection-logo ${t.id === "dashscope" ? "bailian" : ""}">${e(t.mark)}</span><strong>${e(type === "chat" ? providerLabel(t) : t.label)}</strong><small>${e(templateSubtitle(t, type))}</small>${icon("arrow")}</button>`,
       )
-      .join("")}</div>`,
+      .join("")}</div><div id="plugin-model-presets"></div>`,
     null,
   );
-  document.querySelectorAll("[data-template]").forEach(
-    (b) =>
-      (b.onclick = (event) => {
-        const t = templates.find((t) => t.id === b.dataset.template);
-        app.state.modelDraft = {
-          id: uid("model"),
-          providerId: uid("provider"),
-          type,
-          name: `${providerLabel(t)} ${label}`,
-          providerName: providerLabel(t),
-          model: "",
-          template: t.id,
-          protocol: t.protocol,
-          base_url: t.base_url,
-          api_key: "",
-          has_key: false,
-          clear_key: false,
-          enabled: true,
-          timeout_seconds: "120",
-          proxy_url: "",
-          dimensions: "",
-          parametersText: "{}",
-          use: false,
-          isNew: true,
-          dirty: true,
-          version: 0,
-          revision: app.state.config.revision,
-        };
-        app.closeDialog();
-        app.render();
-        if (event?.detail === 0) app.content.querySelector("#setting-providerName")?.focus();
-      }),
-  );
+  function select(t, event, preset) {
+    const providerName = preset?.label || providerLabel(t);
+    app.state.modelDraft = {
+      id: uid("model"),
+      providerId: uid("provider"),
+      type,
+      name: `${providerName} ${label}`,
+      providerName,
+      model: "",
+      template: t.id,
+      protocol: preset?.protocol ?? t.protocol,
+      base_url: preset?.baseUrl ?? t.base_url,
+      ...(preset ? { preset: { owner: preset.owner, label: preset.label, note: preset.note } } : {}),
+      api_key: "",
+      has_key: false,
+      clear_key: false,
+      enabled: true,
+      timeout_seconds: "120",
+      proxy_url: "",
+      dimensions: "",
+      parametersText: "{}",
+      use: false,
+      isNew: true,
+      dirty: true,
+      version: 0,
+      revision: app.state.config.revision,
+    };
+    app.closeDialog();
+    app.render();
+    if (event?.detail === 0) app.content.querySelector("#setting-providerName")?.focus();
+  }
+  document.querySelectorAll("[data-template]").forEach((b) => {
+    b.onclick = (event) => select(templates.find((t) => t.id === b.dataset.template), event);
+  });
+  const slot = document.getElementById("plugin-model-presets");
+  if (slot) return loadPluginPresets(slot, type, select);
+}
+
+async function loadPluginPresets(slot, type, select) {
+  async function read() {
+    try {
+      const { presets } = await api("/api/model-config/presets");
+      return presets.filter((p) => p.types.includes(type));
+    } catch {
+      slot.textContent = "暂时无法读取插件预设，可重新打开此窗口重试。";
+    }
+  }
+  const active = () => slot.isConnected && slot.closest("dialog[open]");
+  const presets = await read();
+  if (!active() || !presets?.length) return;
+  slot.innerHTML = `<h3>插件提供的预设</h3><div class="service-template-grid">${presets.map((p) =>
+    `<button type="button" class="service-template"><span aria-hidden="true" class="connection-logo">${e(p.mark || "+")}</span><strong><bdi>${e(p.label)}</bdi></strong><small>来自 <bdi>${e(p.owner)}</bdi> · ${e(p.protocol)}<br><bdi>${e(p.baseUrl)}</bdi></small></button>`
+  ).join("")}</div>`;
+  slot.querySelectorAll("button").forEach((button, index) => {
+    const preset = presets[index];
+    button.onclick = async (event) => {
+      // A plugin can stop or change its address while this dialog is open.
+      button.disabled = true;
+      const latest = await read();
+      if (!latest || !active()) return;
+      const current = latest.find((p) => p.owner === preset.owner && p.id === preset.id);
+      if (!current || current.baseUrl !== preset.baseUrl || current.protocol !== preset.protocol || current.label !== preset.label) {
+        button.querySelector("small").textContent = "插件预设已变更，请重新打开此窗口。";
+        return;
+      }
+      const id = current.protocol === "openai-compatible" ? "custom" : current.protocol === "dashscope" ? "dashscope" : "plugin";
+      select(templates.find((t) => t.id === id), event, current);
+    };
+  });
 }
 function showIssues(app) {
   const models = app.state.config.models.filter((m) =>

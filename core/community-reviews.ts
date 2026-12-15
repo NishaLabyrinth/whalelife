@@ -5,9 +5,10 @@
 import { readFileSync } from "node:fs";
 import { validPluginId } from "./plugin-state.ts";
 import { parseHostRange } from "./package-host-range.ts";
+import { marketMetadata } from "./market-download.ts";
+import { networkFetch, type NetworkFetch } from "./network-proxy.ts";
 import type { ReviewedCommunityEntry, ReviewedCommunityRelease } from "./community-packages.ts";
 
-const publishedCatalog = "https://raw.githubusercontent.com/iinukami/whalelife/main/market/catalog.json";
 const official = JSON.parse(readFileSync(new URL("../market/official-releases.json", import.meta.url), "utf8"));
 const reservedIds = new Set<string>();
 for (const entry of official.plugins) {
@@ -147,24 +148,8 @@ export function reviewedCommunityEntries(catalog: unknown,
   });
 }
 
-export async function readPublishedCommunityReviews(shutdown: AbortSignal, request = fetch,
+export async function readPublishedCommunityReviews(shutdown: AbortSignal, request: NetworkFetch = networkFetch,
     onInvalid: (error: InvalidReview) => void = error => console.warn(error.message), includeManual = false) {
-  const response = await request(publishedCatalog, { cache: "no-store", redirect: "error", credentials: "omit",
-    referrerPolicy: "no-referrer", signal: AbortSignal.any([shutdown, AbortSignal.timeout(8_000)]) });
-  if (!response.ok || !response.body) {
-    await response.body?.cancel();
-    throw Error("暂时无法核对主仓的社区发行包审核记录。");
-  }
-  const reader = response.body.getReader(), chunks: Uint8Array[] = [];
-  let size = 0;
-  try {
-    for (;;) {
-      const item = await reader.read();
-      if (item.done) break;
-      size += item.value.length;
-      if (size > 4 * 1024 * 1024) { await reader.cancel(); throw Error("社区插件目录过大。"); }
-      chunks.push(item.value);
-    }
-  } finally { reader.releaseLock(); }
-  return reviewedCommunityEntries(JSON.parse(Buffer.concat(chunks).toString("utf8")), onInvalid, includeManual);
+  const catalog = await marketMetadata("catalog.json", shutdown, request);
+  return reviewedCommunityEntries(JSON.parse(catalog.toString("utf8")), onInvalid, includeManual);
 }

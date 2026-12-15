@@ -832,7 +832,67 @@ label.pref-title { cursor: pointer; }
   justify-items: start;
   gap: 10px;
 }
+.network-panel .pref-editor { padding: 14px 16px; }
+.network-panel .pref-editor .pref-label {
+  color: var(--muted);
+  font-size: 12px;
+}
+.network-panel .pref-editor .pref-inline-actions {
+  margin-top: 2px;
+}
+/* 网络代理：整张卡片点标题栏展开，折叠时只留标题。 */
+.network-panel .panel-header {
+  cursor: pointer;
+  user-select: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.network-panel .panel-body {
+  padding-bottom: 22px;
+}
+/* 说明文字单独一行时不要撑出大片留白。 */
+.network-panel .pref-row {
+  padding-block: 8px 10px;
+}
+.network-panel .pref-description {
+  margin-top: 0;
+}
+.network-panel .pref-detail {
+  margin-top: 8px;
+}
+.network-panel .panel-header:focus-visible {
+  outline: 2px solid var(--accent-soft);
+  outline-offset: 2px;
+}
+.network-panel .panel-chevron {
+  width: 8px;
+  height: 8px;
+  margin-right: 6px;
+  border-right: 1.5px solid var(--muted);
+  border-bottom: 1.5px solid var(--muted);
+  transform: rotate(45deg);
+  transition: transform 0.15s ease;
+}
+.network-panel.is-expanded .panel-chevron {
+  transform: rotate(-135deg);
+}
 .pref-detail select, .pref-detail .secret-input { width: min(100%, 26rem); }
+.network-panel input.pref-input {
+  width: min(100%, 26rem);
+  min-height: 34px;
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+}
+.network-panel input.pref-input:focus-visible {
+  outline: 2px solid var(--accent-soft);
+  border-color: var(--accent);
+}
 .pref-detail a, .pref-description a { color: var(--accent); overflow-wrap: anywhere; }
 .pref-detail.access-warning { color: #805b20; overflow-wrap: anywhere; }
 .pref-links { min-width: 0; }

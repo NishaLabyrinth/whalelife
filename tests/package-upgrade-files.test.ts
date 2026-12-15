@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
 import { copyFile, mkdir, readFile, readdir, rename, symlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { createRequire, syncBuiltinESMExports } from "node:module";
 import { pathToFileURL } from "node:url";
 import { gzipSync } from "node:zlib";
 import { promisify } from "node:util";
@@ -113,6 +114,61 @@ test("新包开始携带子插件时可沿用先前卸载留下的资料，回�
   assert.equal(await readFile(join(base, "sub/z/data/labels"), "utf8"), "old labels");
   assert.equal(await readFile(join(base, "sub/z/sub/sibling/data/events"), "utf8"), "new activity");
   await assert.rejects(readFile(join(base, "sub/z/plugin.yaml")), {code:"ENOENT"});
+});
+
+test("directory locks retry each swap once without repeating plugin migration or losing independent data", async t => {
+  const {root, base, old, next, cache} = await fixture();
+  await put(base, "data/version", "saved");
+  await put(base, "sub/other/data/history", "saved");
+  const fs = createRequire(import.meta.url)("node:fs/promises") as typeof import("node:fs/promises");
+  const move = fs.rename, attempts = new Map<string, number>();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  t.mock.method(fs, "rename", async (from: string, to: string) => {
+    const key = from + " -> " + to;
+    const count = (attempts.get(key) ?? 0) + 1;
+    attempts.set(key, count);
+    if (count === 1) throw Object.assign(Error("temporary lock"), { code: "EPERM" });
+    await move(from, to);
+  });
+  syncBuiltinESMExports();
+  const transaction = await replaceOfficialFiles(root, old.spec, next.spec);
+  await put(base, "data/version", "trial");
+  await put(base, "sub/other/data/history", "new activity");
+  await transaction.rollback();
+  const stage = join(cache, "updating-plugins.demo");
+  for (const [source, target] of [[base, join(stage, "original")], [join(stage, "candidate"), base],
+    [base, join(stage, "trial")], [join(stage, "original"), base]]) {
+    const count = attempts.get(source + " -> " + target)!;
+    assert.ok(count >= 2 && count <= 5);
+  }
+  assert.equal(await readFile(join(base, "data/version"), "utf8"), "saved");
+  assert.equal(await readFile(join(base, "sub/other/data/history"), "utf8"), "new activity");
+  assert.equal((await inspectOfficialFiles(root, old.spec)).state, "installed");
+  assert.equal((await readdir(cache)).length, 2);
+});
+
+test("a persistent lock leaves the verified rollback available for the next recovery attempt", async t => {
+  const {root, base, stage, old} = await interruptFixture();
+  const fs = createRequire(import.meta.url)("node:fs/promises") as typeof import("node:fs/promises");
+  const move = fs.rename;
+  let locked = true, attempts = 0;
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  t.mock.method(fs, "rename", async (from: string, to: string) => {
+    if (locked && from === join(stage, "original") && to === base) {
+      attempts++;
+      throw Object.assign(Error("locked"), { code: "EBUSY" });
+    }
+    await move(from, to);
+  });
+  syncBuiltinESMExports();
+  assert.deepEqual((await recoverPendingPluginReplacements(root)).map(item => item.status), ["pending"]);
+  assert.equal(attempts, 5);
+  assert.equal(await readFile(join(stage, "original/data/config.json"), "utf8"), "before migration");
+  locked = false;
+  assert.deepEqual((await recoverPendingPluginReplacements(root)).map(item => item.status), ["restored"]);
+  assert.equal((await inspectOfficialFiles(root, old.spec)).state, "installed");
+  assert.equal(await readFile(join(base, "data/config.json"), "utf8"), "before migration");
+  assert.deepEqual(await recoverPendingPluginReplacements(root), []);
 });
 
 test("回滚将试运行期间新增的未知文件隔离保留，同时正常恢复旧插件", async () => {

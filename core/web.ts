@@ -24,6 +24,9 @@ import { officialUpdateEntries, readOfficialUpdateEntries } from "./official-upd
 import { HostUpdates } from "./host-updates.ts";
 import { CacheDiagnostics } from "./cache-diagnostics.ts";
 import { ConsoleAccess } from "./console-access.ts";
+import { configureNetworkProxy, networkFetch, normalizeProxyURL, proxyAddressError, summary as networkProxySummary, testProxyConnection, validateNetworkProxy } from "./network-proxy.ts";
+import { configureDownloadSources, normalizeDownloadSettings } from "./download-sources.ts";
+import { marketAsset, marketMetadata } from "./market-download.ts";
 
 const marketFiles = new Map([
   ["index.html", "text/html"],
@@ -114,7 +117,7 @@ export async function startWeb(config: any, services: any, runtime: any) {
 
   const reviewedPackages = async () => {
     try {
-      lastCommunityReviews = await readPublishedCommunityReviews(lifetime.signal, fetch, undefined, true);
+      lastCommunityReviews = await readPublishedCommunityReviews(lifetime.signal, networkFetch, undefined, true);
       return lastCommunityReviews;
     }
     catch {
@@ -167,6 +170,7 @@ export async function startWeb(config: any, services: any, runtime: any) {
     "plugin-updates.js",
     "host-updates.js",
     "console-access.js",
+    "network-settings.js",
     "personas.js",
     "memory.js",
     "context.js",
@@ -282,6 +286,80 @@ export async function startWeb(config: any, services: any, runtime: any) {
         if (req.headers["content-type"]?.split(";")[0].trim().toLowerCase() !== "application/json")
           return send(415, { error: "请使用 JSON 提交访问设置。" });
         return send(200, await access.update(await body(req), res, () => authorized(req) && access.allows(req)));
+      }
+      if (pathname === "/api/network" && (req.method === "GET" || req.method === "POST")) {
+        const { revision, settings } = services.modelConfig.networkSettings();
+        const view = (value: typeof settings) => ({
+          settings: value, effective: networkProxySummary(),
+          ...(value.url && !normalizeProxyURL(value.url) ? { invalidProxy: true } : {}),
+        });
+        if (req.method === "GET") return send(200, { revision, ...view(settings) });
+        if (req.headers["content-type"]?.split(";")[0].trim().toLowerCase() !== "application/json")
+          return send(415, { error: "请使用 JSON 提交网络设置。" });
+        const input = await body(req, 8192);
+        if (!input || typeof input !== "object" || Array.isArray(input) ||
+            (input.enabled !== undefined && typeof input.enabled !== "boolean") ||
+            (input.url !== undefined && typeof input.url !== "string") ||
+            (input.no_proxy !== undefined && typeof input.no_proxy !== "string"))
+          return send(400, { error: "网络设置格式无效。" });
+        if (input.revision !== revision) return send(409, { error: "网络设置已变化，请刷新后重新编辑。" });
+        const url = input.url === undefined ? settings.url : input.url.trim();
+        const noProxy = input.no_proxy ?? settings.no_proxy;
+        if (url.length > 512 || noProxy.length > 1024) return send(400, { error: "代理地址或 NO_PROXY 过长。" });
+        let downloads;
+        try {
+          downloads = normalizeDownloadSettings({
+            download_mode: input.download_mode === undefined ? settings.download_mode : input.download_mode,
+            mirror_url: input.mirror_url === undefined ? settings.mirror_url : input.mirror_url,
+          });
+        } catch (error) {
+          return send(400, { error: error instanceof Error ? error.message : "请检查下载源设置。" });
+        }
+        const candidate = { enabled: input.enabled ?? settings.enabled, url, no_proxy: noProxy, ...downloads };
+        const proxyChanged = candidate.enabled !== settings.enabled || url !== settings.url || noProxy !== settings.no_proxy;
+        if (proxyChanged) {
+          if (url && !normalizeProxyURL(url) && (url !== settings.url || candidate.enabled))
+            return send(400, { error: proxyAddressError });
+          try { validateNetworkProxy(candidate, process.env); }
+          catch { return send(400, { error: "请填写有效的 HTTP 代理地址，或设置可用的 HTTPS_PROXY / HTTP_PROXY 环境变量。" }); }
+        }
+        const saved = await services.modelConfig.setNetworkSettings(revision, candidate);
+        // 只改下载源时不要重建代理，避免中断已在途的请求。
+        if (proxyChanged) configureNetworkProxy(saved.settings, process.env);
+        configureDownloadSources(saved.settings);
+        return send(200, { revision: saved.revision, ...view(saved.settings) });
+      }
+      if (pathname === "/api/network/test" && req.method === "POST") {
+        if (req.headers["content-type"]?.split(";")[0].trim().toLowerCase() !== "application/json")
+          return send(415, { error: "请使用 JSON 提交测试请求。" });
+        const input = await body(req, 8192);
+        // 面板会带上当前（可能尚未保存的）输入；没有字段时回退到已生效的配置。
+        const hasCandidate = input && ["enabled", "url", "no_proxy"].some(key => typeof input[key] !== "undefined");
+        const url = typeof input?.url === "string" ? input.url : "";
+        const noProxy = typeof input?.no_proxy === "string" ? input.no_proxy : "";
+        if (url.length > 512 || noProxy.length > 1024) return send(400, { error: "代理地址或 NO_PROXY 过长。" });
+        const candidate = hasCandidate
+          ? { enabled: input?.enabled === true, url, no_proxy: noProxy }
+          : undefined;
+        return send(200, await testProxyConnection("https://github.com", 15_000, candidate));
+      }
+      const icon = /^\/api\/market-icons\/([a-f0-9]{64})\.png$/.exec(pathname);
+      if (icon && req.method === "GET") {
+        try {
+          const png = await marketAsset("icon", icon[1], lifetime.signal);
+          res.writeHead(200, { "Content-Type": "image/png", "Cache-Control": "private, max-age=31536000, immutable",
+            "X-Content-Type-Options": "nosniff" });
+          return res.end(png);
+        } catch { return send(404, { error: "插件图标暂不可用。" }); }
+      }
+      if (pathname === "/api/market-catalog" && req.method === "GET") {
+        try {
+          const catalog = await marketMetadata("catalog.json", lifetime.signal);
+          return send(200, JSON.parse(catalog.toString("utf8")));
+        } catch (error) {
+          logger.warn("插件目录读取失败", { error });
+          return send(502, { error: "暂时无法获取插件目录，请稍后重试。" });
+        }
       }
       if (pathname === "/api/community-plugins/manage" && req.method === "GET") {
         const { plugins } = await installedCommunityPackages(runtime, lastCommunityReviews);
@@ -563,6 +641,8 @@ export async function startWeb(config: any, services: any, runtime: any) {
       }
       if (req.url === "/api/model-config" && req.method === "GET")
         return send(200, services.modelConfig.snapshot());
+      if (req.url === "/api/model-config/presets" && req.method === "GET")
+        return send(200, { presets: runtime.listModelPresets() });
       if (req.url === "/api/console/startup" && req.method === "POST") {
         const input = await body(req, 1024);
         return send(200, await services.modelConfig.setOpenBrowserOnStart(input?.openBrowserOnStart));
@@ -764,16 +844,39 @@ export async function startWeb(config: any, services: any, runtime: any) {
       if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(data));
     };
     if (req.url === "/ws/logs") {
-      for (const line of logger.lines) send({ type: "log", line });
+      let detached = false;
+      const detach = () => {
+        detached = true;
+        logger.off("line", listener);
+      };
+      const fail = () => {
+        if (detached) return;
+        // Unsubscribe before reporting the error to this very log stream.
+        detach();
+        ws.terminate();
+        logger.warn("日志 WebSocket 异常，已断开该连接");
+      };
+      const sent = (error?: Error) => { if (error && ws.readyState === WebSocket.OPEN) fail(); };
+      const sendLine = (line: string) => {
+        if (detached || ws.readyState !== WebSocket.OPEN) return;
+        try { ws.send(JSON.stringify({ type: "log", line }), sent); }
+        catch { fail(); }
+      };
       const listener = (line: string) => {
         if (ws.bufferedAmount > 1024 * 1024) {
+          detach();
           ws.close();
           return;
         }
-        send({ type: "log", line });
+        sendLine(line);
       };
+      ws.on("error", fail);
+      ws.once("close", detach);
+      for (const line of logger.lines) {
+        sendLine(line);
+        if (detached) return;
+      }
       logger.on("line", listener);
-      ws.on("close", () => logger.off("line", listener));
       return;
     }
     let busy = false;

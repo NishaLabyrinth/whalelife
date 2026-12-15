@@ -24,13 +24,17 @@ const stock: Record<string, string> = {
 const launcherFiles = ["host-supervisor.ts", "host-child.ts", "host-launcher-bridge.ts", "host-launcher-check.ts",
   "host-update-backup.ts", "instance-directory.ts", "log-output.ts", "process-lifecycle.ts"];
 // Pin the code that stays with the original installation. Its digest is checked in the release tests.
-const previousLauncher = "3f75eb515e5ee4e08014e22d8182e3c241e1ef8d171ee3cc9c2d757e0391f876";
-export const launcherBundleDigest = "28c69e5d30a51a6ba32015b6ece18d3597226ac0b973e9d2a5f0ab7b545a6ac7";
+const previousLaunchers = [
+  "3f75eb515e5ee4e08014e22d8182e3c241e1ef8d171ee3cc9c2d757e0391f876",
+  "28c69e5d30a51a6ba32015b6ece18d3597226ac0b973e9d2a5f0ab7b545a6ac7",
+];
+export const launcherBundleDigest = "a1d62d4217139236a6fbaedcd523740f8fa512062ee27d804ab663142618fafe";
 const supervisor = "host-supervisor.ts", child = "host-child.ts";
 const backupModule = "host-update-backup.ts";
 const backupRevisions = new Set([
   "cb090df66a171df59afa53507ee0ce3fdfc30b23553b4652b2ab8916c09c62d8", // ef3cf56, first versioned backup slots
   "35afac03f2dffd4ecedfcd34ab7168e31e7552228b3150f21d779319b35686de", // official v0.1.2–v0.1.5
+  "8b2b74a0ae9f0afe227ad17d8e7983e29ce826b682504a71a423886dbe95b8ab", // 74fda9a
 ]);
 const entryHeader = "/*! Copyright (c) 2026 iinukami and contributors. SPDX-License-Identifier: AGPL-3.0-only. See LICENSE-ADDITIONAL. */\n";
 const publishedPath = (bundle: string) => ".whalelife-updates/launchers/" + bundle;
@@ -104,11 +108,20 @@ function launcherEntries(bundle: string) {
   ]);
 }
 
-function coldEntry(original: Buffer) {
+function coldEntry(original: Buffer, bundle = launcherBundleDigest) {
   if (!matchesStock("index.ts", original)) throw Error("原启动入口与正式 v0.1.1 不一致。");
   const source = original.toString("utf8"), from = 'await import("./host-supervisor.ts")';
   if (source.split(from).length !== 2) throw Error("无法识别原启动入口。");
-  return Buffer.from(source.replace(from, 'await import("../' + publishedPath(launcherBundleDigest) + '/' + supervisor + '")'));
+  return Buffer.from(source.replace(from, 'await import("../' + publishedPath(bundle) + '/' + supervisor + '")'));
+}
+
+const backupEntry = (bundle: string) =>
+  Buffer.from(entryHeader + 'export * from "../' + publishedPath(bundle) + '/' + backupModule + '";\n');
+
+function knownBackup(bytes: Buffer) {
+  if (backupRevisions.has(hash(bytes))) return true;
+  const text = bytes.toString("utf8");
+  return !/(?<!\r)\n/.test(text) && backupRevisions.has(hash(Buffer.from(text.replaceAll("\r\n", "\n"))));
 }
 
 // Bare slotted managers import this small helper from the installation root. It starts
@@ -116,9 +129,11 @@ function coldEntry(original: Buffer) {
 // outside automatically retired transaction backups. Old roots can lack instance-directory.ts.
 export async function migrateSlottedBackup(root: string, core: string) {
   const path = join(core, backupModule), before = await ordinaryFile(path);
-  if (!backupRevisions.has(hash(before))) {
-    const text = before.toString("utf8");
-    if (/(?<!\r)\n/.test(text) || !backupRevisions.has(hash(Buffer.from(text.replaceAll("\r\n", "\n"))))) return;
+  if (!knownBackup(before)) {
+    const old = previousLaunchers.find(id => before.equals(backupEntry("rollback-" + id)));
+    if (!old) return;
+    const directory = await directoryAt(root, publishedPath("rollback-" + old));
+    if (!directory || !knownBackup(await ordinaryFile(join(directory, backupModule)))) return;
   }
   const files = await readLauncherBundle(sourceDir);
   const bundle = "rollback-" + launcherBundleDigest;
@@ -126,8 +141,7 @@ export async function migrateSlottedBackup(root: string, core: string) {
     [backupModule, files.get(backupModule)!], ["instance-directory.ts", files.get("instance-directory.ts")!],
     [backupModule + ".original", before],
   ]), bundle);
-  const forward = Buffer.from(entryHeader + 'export * from "../' + publishedPath(bundle) + '/' + backupModule + '";\n');
-  await replaceEntry(path, before, forward);
+  await replaceEntry(path, before, backupEntry(bundle));
   await syncDirectory(core);
 }
 
@@ -150,7 +164,8 @@ export async function migrateStockLauncher(root: string) {
   if (!process.connected || process.argv[4] !== "trial" || !process.argv[1] ||
       resolve(process.argv[2]) !== root || resolve(process.argv[3]) !== dirname(sourceDir)) return;
   const worker = resolve(process.argv[1]), rootWorker = join(root, "core", child);
-  if (worker !== rootWorker && worker !== join(root, publishedPath(previousLauncher), child)) return;
+  const previous = previousLaunchers.find(id => worker === join(root, publishedPath(id), child));
+  if (worker !== rootWorker && !previous) return;
   const state = await readHostUpdateState(root);
   if (state.phase !== "handover" || !state.pending || !state.preflightOnly) return;
   const versionDir = await directoryAt(root, ".whalelife-updates/releases/" + state.pending);
@@ -162,7 +177,7 @@ export async function migrateStockLauncher(root: string) {
   const record = JSON.parse((await ordinaryFile(join(versionDir, ".whalelife-release.json"))).toString("utf8"));
   if (record.version !== state.pending || !/^[a-f0-9]{64}$/.test(record.digest)) throw Error("发行包校验记录不匹配");
   const core = (await directoryAt(root, "core"))!;
-  const entries = launcherEntries(launcherBundleDigest), priorEntries = launcherEntries(previousLauncher);
+  const entries = launcherEntries(launcherBundleDigest);
   if (state.backupSlot && worker === rootWorker) {
     await migrateSlottedBackup(root, core);
     return;
@@ -175,15 +190,20 @@ export async function migrateStockLauncher(root: string) {
     let bytes = await ordinaryFile(join(core, name));
     before.set(name, bytes);
     if (migratingPinnedManager && name === "index.ts" && !matchesStock(name, bytes)) {
-      const prior = await directoryAt(root, publishedPath(launcherBundleDigest));
+      // A resident manager can outlive a change to the next cold-start entry.
+      const embedded = [launcherBundleDigest, ...previousLaunchers].find(id =>
+        bytes.includes('await import("../' + publishedPath(id) + '/' + supervisor + '")'));
+      if (!embedded) return;
+      const prior = await directoryAt(root, publishedPath(embedded));
       if (!prior) return; // A custom standard entry remains under its maintainer's control.
       const saved = await ordinaryFile(join(prior, name + ".original"));
-      if (!coldEntry(saved).equals(bytes)) return;
+      if (!coldEntry(saved, embedded).equals(bytes)) return;
       bytes = saved;
     }
     const currentEntry = entries.get(name)?.equals(bytes);
-    if (currentEntry || priorEntries.get(name)?.equals(bytes)) {
-      const prior = await directoryAt(root, publishedPath(currentEntry ? launcherBundleDigest : previousLauncher));
+    const priorBundle = currentEntry ? launcherBundleDigest : previousLaunchers.find(id => launcherEntries(id).get(name)?.equals(bytes));
+    if (priorBundle) {
+      const prior = await directoryAt(root, publishedPath(priorBundle));
       if (!prior) throw Error("缺少已迁移启动器的备份");
       bytes = await ordinaryFile(join(prior, name + ".original"));
       if (currentEntry) installed.add(name);

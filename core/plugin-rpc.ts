@@ -6,6 +6,9 @@ import { receiveMessageOnPort, type MessagePort } from "node:worker_threads";
 import { AsyncLocalStorage } from "node:async_hooks";
 
 type Packet = Record<string, any>;
+type Encoding = "external" | "reply" | "mirror" | "refresh" | "passive";
+type Outcome = { id: string; value: object; ok: boolean };
+type Settlement = { id: string; fields?: Map<Promise<unknown>, "inline" | "pending"> };
 type Transport = { send(message: Packet): void };
 type Pending = { resolve(value: any): void; reject(reason: any): void; timer?: NodeJS.Timeout; boxed?: boolean };
 const reference = Symbol("plugin-rpc-reference");
@@ -31,6 +34,7 @@ export class PluginRPC {
   private signalCleanup = new Map<string, () => void>();
   private generations = new Map<string, number>();
   private promises = new Set<string>();
+  private subscriptions = new Map<string, Encoding>();
   // A callee may compose an incoming signal with AbortSignal.any and no longer
   // retain the proxy itself. Keep call inputs live until its async work settles.
   private callInputs = new Map<string, unknown>();
@@ -39,6 +43,10 @@ export class PluginRPC {
   private boundOriginal = new WeakMap<Function, Function>();
   private mirrors = new WeakSet<object>();
   private published = new Set<object>();
+  private snapshots = new Map<object, unknown[]>();
+  private observedFields = new WeakSet<Promise<unknown>>();
+  private outcomes = new WeakMap<Promise<unknown>, Outcome>();
+  private getterReads = new WeakMap<object, Map<string, WeakRef<object>>>();
   private ended?: Error;
   readonly side: "host" | "plugin";
   readonly transport: Transport;
@@ -46,23 +54,49 @@ export class PluginRPC {
   readonly timeout: number;
   readonly port?: MessagePort;
   readonly wake?: Int32Array;
-  private lastPulse = 0;
+  private readonly heartbeatIntervalMs: number;
+  private lastPulse = performance.now();
   // A sync call can pump unrelated callbacks from the port. Dispatch them in
   // the same context as an independent port event, not the waiting callback.
   private readonly dispatchIncoming = AsyncLocalStorage.bind((packet: Packet) => this.receive(packet));
-  constructor(options: { side: "host" | "plugin"; transport: Transport; onFault(error: Error): void; timeout: number; port?: MessagePort; wake?: Int32Array }) {
+  constructor(options: { side: "host" | "plugin"; transport: Transport; onFault(error: Error): void; timeout: number; port?: MessagePort; wake?: Int32Array; heartbeatIntervalMs?: number }) {
     Object.assign(this, options);
     this.side = options.side; this.transport = options.transport; this.onFault = options.onFault; this.timeout = options.timeout;
+    this.heartbeatIntervalMs = options.heartbeatIntervalMs ?? 500;
+  }
+  /** The worker timer and nested synchronous calls share a single heartbeat deadline. */
+  pulse(): number {
+    const now = performance.now();
+    const remaining = this.lastPulse + this.heartbeatIntervalMs - now;
+    if (remaining > 0) return remaining;
+    this.lastPulse = now;
+    this.send({ type: "pulse" });
+    return this.heartbeatIntervalMs;
   }
   expose(value: any) { return { [reference]: value }; }
   bind(id: string, value: any) { this.objects.set(id, value); if (value && ["object", "function"].includes(typeof value)) this.ids.set(value, id); }
   alias(value: object, remote: object) { const wire = this.remoteIds.get(remote); if (!wire) throw Error("Unknown RPC alias"); this.remoteIds.set(value, wire); }
   publish(value: object) { this.published.add(value); this.markMirror(value); }
-  private markMirror(value: any, seen = new Set<object>()) {
-    if (!value || typeof value !== "object" || this.remoteIds.has(value) || seen.has(value) || value instanceof AbortSignal) return;
-    if (value instanceof Promise || value instanceof Error || value instanceof Date || value instanceof Uint8Array) return;
+  // Compare plain services before encoding: encoding itself renews remote leases
+  // and subscribes to promises. Include identity, keys and length for aliased
+  // objects, cycles, replacement with equal data and sparse arrays.
+  private markMirror(value: any, seen = new Set<object>(), snapshot?: unknown[]): boolean {
+    snapshot?.push(value);
+    if (!value || typeof value !== "object" || this.remoteIds.has(value) || seen.has(value)) return true;
+    if (value instanceof Promise) return true;
+    if (value instanceof AbortSignal || value instanceof Error || value instanceof Date || value instanceof Uint8Array) return false;
     seen.add(value); this.mirrors.add(value);
-    for (const item of Object.values(value)) this.markMirror(item, seen);
+    const keys = Object.keys(value);
+    let stable = Array.isArray(value) || [Object.prototype, null].includes(Object.getPrototypeOf(value));
+    snapshot?.push(keys.length, Array.isArray(value) ? value.length : undefined);
+    for (const key of keys) {
+      // Accessors and class services can expose computed state. Keep their
+      // existing full synchronization instead of guessing when it changed.
+      if (snapshot && Object.getOwnPropertyDescriptor(value, key)?.get) stable = false;
+      snapshot?.push(key);
+      if (!this.markMirror(value[key], seen, snapshot)) stable = false;
+    }
+    return stable;
   }
   private cached(id: string) { return this.remotes.get(id)?.value.deref(); }
   private retainRemote(wire: Packet, value: object) {
@@ -120,9 +154,23 @@ export class PluginRPC {
       }
     return [...keys].filter((key) => !["__proto__", "constructor", "prototype"].includes(key));
   }
-  flush() {
+  flush(refresh = false) {
+    this.getterReads = new WeakMap();
     if (this.ended || !this.published.size) return;
-    this.send({ type: "mirrors", values: [...this.published].map((value) => { this.markMirror(value); return this.encode(value); }) });
+    const values = [], changed = new Map<object, unknown[]>();
+    for (const value of this.published) {
+      const state: unknown[] = [];
+      const stable = this.markMirror(value, new Set(), state);
+      if (stable) {
+        const previous = this.snapshots.get(value);
+        if (previous && previous.length === state.length && state.every((item, i) => Object.is(item, previous[i]))) continue;
+        changed.set(value, state);
+      } else this.snapshots.delete(value);
+      values.push(this.encode(value, new Set(), refresh && !stable ? "refresh" : "mirror"));
+    }
+    if (!values.length) return;
+    this.send({ type: "mirrors", values });
+    for (const [value, state] of changed) this.snapshots.set(value, state);
   }
   private id(value: object) {
     let id = this.ids.get(value);
@@ -133,7 +181,7 @@ export class PluginRPC {
     if (this.ended) throw this.ended;
     this.transport.send(message);
   }
-  encode(value: any, seen = new Set<object>()): any {
+  encode(value: any, seen = new Set<object>(), origin: Encoding = "external", path?: Settlement, getter = false): any {
     if (value === null || !["object", "function"].includes(typeof value)) return { kind: "scalar", value };
     const back = this.remoteIds.get(value); if (back) return back;
     if (reference in value) return this.ref(value[reference]);
@@ -144,29 +192,64 @@ export class PluginRPC {
         const abort = () => { if (!this.ended) this.send({ type: "abort", id, reason: this.encode(value.reason) }); };
         value.addEventListener("abort", abort, { once: true }); this.signalCleanup.set(id, () => value.removeEventListener("abort", abort));
       }
-      return { kind: "signal", side: this.side, id, generation: this.lease(id), aborted: value.aborted, reason: this.encode(value.reason) };
+      return { kind: "signal", side: this.side, id, generation: this.lease(id), aborted: value.aborted, reason: this.encode(value.reason, seen, origin, path, getter) };
     }
     if (Buffer.isBuffer(value) || value instanceof Uint8Array) return { kind: "bytes", value: Buffer.from(value) };
     if (value instanceof Date) return { kind: "date", value: value.toISOString() };
     if (typeof value === "function") return this.ref(value);
     if (value instanceof Promise) {
+      // Reuse the promise being decoded. Other settled object fields can
+      // point back here too, so include their result without resubscribing.
+      if (path) {
+        const known = this.outcomes.get(value);
+        if (known?.id === path.id) return { kind: "promise", side: this.side, id: known.id };
+        if (known) {
+          const fields = path.fields ??= new Map();
+          if (fields.get(value) === "inline") return { kind: "resolved-link", id: known.id };
+          // An ordinary wrapper cannot link to itself in this packet. Let
+          // its field settle separately and keep that choice for every alias.
+          if (!fields.has(value) && (!seen.has(known.value) || this.mirrors.has(known.value))) {
+            fields.set(value, "inline");
+            return { kind: "resolved", id: known.id, ok: known.ok, value: this.encode(known.value, seen, origin, path) };
+          }
+          fields.set(value, "pending");
+        }
+      }
       const id = this.id(value);
       this.promises.add(id);
-      // Every wire occurrence gets a settlement, including a cached promise
-      // republished while the previous settlement acknowledgement is in flight.
-      void value.then((result) => this.settle(id, true, result), (error) => this.settle(id, false, error));
+      // A replaced field can change other fields as it finishes. Publish
+      // those changes once, even if this promise occurs in multiple mirrors.
+      if (origin === "mirror" || origin === "refresh" || (getter && origin !== "passive")) {
+        if (this.observedFields.has(value)) origin = "passive";
+        else { this.observedFields.add(value); origin = "mirror"; }
+      }
+      // Copies sent before settlement share one waiter. Once a settlement
+      // starts, a later publication needs its own reply even before the ACK.
+      this.subscribe(value, id, origin);
       return { kind: "promise", side: this.side, id };
     }
     const custom = !Array.isArray(value) && ![Object.prototype, null].includes(Object.getPrototypeOf(value));
     if (custom && this.side === "host") return this.ref(value);
     if (custom) this.markMirror(value);
     const mirrored = this.mirrors.has(value), id = mirrored ? this.id(value) : undefined;
+    // Standalone arguments can update held mirrors outside flush(). Replies
+    // immediately following a flush already reflect that same service state.
+    if (mirrored && origin === "external") this.snapshots.clear();
     if (seen.has(value)) { if (id) return { kind: "mirror-link", id }; throw Error("RPC data contains a cycle"); }
     seen.add(value);
     const keys = custom ? this.publicKeys(value) : Object.keys(value);
     const entries = keys.map((key) => {
-      const item = value[key];
-      return [key, this.encode(typeof item === "function" && !Array.isArray(value) ? this.method(value, key, item) : item, seen)];
+      // Reuse only the latest getter read from this synchronization. Reading
+      // it again can manufacture a new tree of promises on every settlement.
+      const item = (path && this.getterReads.get(value)?.get(key)?.deref()) ?? value[key];
+      const computed = !!item && typeof item === "object" && !("value" in (Object.getOwnPropertyDescriptor(value, key) ?? {}));
+      if (computed && (path || origin === "mirror" || origin === "refresh" || origin === "passive")) {
+        let reads = this.getterReads.get(value);
+        if (!reads) this.getterReads.set(value, reads = new Map());
+        reads.set(key, new WeakRef(item));
+      }
+      return [key, this.encode(typeof item === "function" && !Array.isArray(value) ? this.method(value, key, item) : item,
+        seen, computed && (origin === "refresh" || path) ? "passive" : origin, path, getter || computed)];
     });
     seen.delete(value);
     return { kind: Array.isArray(value) ? "array" : "data", id, side: id ? this.side : undefined, generation: id ? this.lease(id) : undefined,
@@ -196,6 +279,8 @@ export class PluginRPC {
         promises.set(value.id, promise);
       } else if (value.kind === "array" || value.kind === "data") {
         for (const [, item] of value.entries) prepare(item);
+      } else if (value.kind === "resolved") {
+        prepare(value.value);
       } else if (value.kind === "signal") prepare(value.reason);
     };
     try {
@@ -241,7 +326,17 @@ export class PluginRPC {
       if (wire.aborted) controller.abort(this.decodePrepared(wire.reason, promises));
       return controller.signal;
     }
-    if (wire.kind === "promise") return promises.get(wire.id);
+    if (wire.kind === "promise" || wire.kind === "resolved-link") return promises.get(wire.id);
+    if (wire.kind === "resolved") {
+      if (!promises.has(wire.id)) {
+        let finish!: (value: unknown) => void;
+        const promise = new Promise((resolve, reject) => { finish = wire.ok ? resolve : reject; });
+        void promise.catch(() => {});
+        promises.set(wire.id, promise);
+        finish(this.decodePrepared(wire.value, promises));
+      }
+      return promises.get(wire.id);
+    }
     if (wire.kind === "reference") {
       const existing = this.cached(wire.id); if (existing) { this.retainRemote(wire, existing); return existing; }
       let proxy: any;
@@ -272,9 +367,28 @@ export class PluginRPC {
     }
     throw Error("Unsupported plugin RPC value");
   }
-  private settle(id: string, ok: boolean, value: any) {
+  // Never capture the containing data or the packet's traversal set while
+  // waiting. A late result can be a detached row or an ordinary new value.
+  private subscribe(promise: Promise<unknown>, id: string, origin: Encoding) {
+    const existing = this.subscriptions.get(id);
+    if (!existing || existing === "passive") this.subscriptions.set(id, origin);
+    if (existing) return;
+    const settle = (ok: boolean, value: any) => {
+      if (this.ended) return;
+      const source = this.subscriptions.get(id)!;
+      this.subscriptions.delete(id);
+      const outcome = value && typeof value === "object" ? { id, value, ok } : undefined;
+      if (outcome) this.outcomes.set(promise, outcome);
+      this.settle(id, ok, value, source, outcome ? { id } : undefined);
+    };
+    void promise.then(value => settle(true, value), error => settle(false, error));
+  }
+  private settle(id: string, ok: boolean, value: any, origin: Encoding, path?: Settlement) {
     if (this.ended) return;
-    try { this.flush(); this.send({ type: "settled", id, ok, value: this.encode(value) }); }
+    try {
+      if (origin !== "passive") this.flush(origin === "mirror");
+      this.send({ type: "settled", id, ok, value: this.encode(value, new Set(), origin === "external" ? "reply" : origin, path) });
+    }
     catch (error) { if (!this.ended) this.send({ type: "settled", id, ok: false, value: this.encode(Error(messageOf(error))) }); }
   }
   private waiting(id: string, boxed = false) {
@@ -301,15 +415,19 @@ export class PluginRPC {
   call(target: string, method: string, args: any[] = []) { return this.request("method", target, { key: method, args: this.encode(args) }); }
   private sync(operation: string, target: string, fields: Packet) {
     if (this.ended) throw this.ended;
-    const id = `${this.side}:sync:${++this.sequence}`, until = Date.now() + this.timeout;
+    const id = `${this.side}:sync:${++this.sequence}`, until = performance.now() + this.timeout;
     this.send({ type: "request", id, sync: true, operation, target, ...fields });
     while (!this.syncResults.has(id)) {
       if (this.ended) throw this.ended;
+      const remaining = until - performance.now();
+      if (remaining <= 0) { const error = Error("插件接口等待超时"); this.onFault(error); throw error; }
+      // The relay posts before incrementing. A reply arriving between the port
+      // read and wait changes this value, so Atomics.wait returns immediately.
+      const count = Atomics.load(this.wake!, 0);
       const item = receiveMessageOnPort(this.port!);
+      const nextPulse = this.pulse();
       if (item) { this.dispatchIncoming(item.message); continue; }
-      if (Date.now() >= until) { const error = Error("插件接口等待超时"); this.onFault(error); throw error; }
-      if (Date.now() - this.lastPulse > 100) { this.lastPulse = Date.now(); this.send({ type: "pulse" }); }
-      const count = Atomics.load(this.wake!, 0); Atomics.wait(this.wake!, 0, count, 10);
+      Atomics.wait(this.wake!, 0, count, Math.min(nextPulse, remaining));
     }
     const reply = this.syncResults.get(id)!; this.syncResults.delete(id);
     if (!reply.ok) throw reply.value; return reply.value;
@@ -394,7 +512,8 @@ export class PluginRPC {
         const release = () => { this.callInputs.delete(message.id); };
         void result.then(release, release);
       }
-      this.flush(); this.send({ type: "reply", id: message.id, sync: message.sync, ok: true, value: this.encode(result) });
+      this.flush();
+      this.send({ type: "reply", id: message.id, sync: message.sync, ok: true, value: this.encode(result, undefined, "reply") });
     } catch (error) {
       this.send({ type: "reply", id: message.id, sync: message.sync, ok: false, value: this.encode(Error(messageOf(error))) });
     }
@@ -417,7 +536,8 @@ export class PluginRPC {
     for (const signal of this.signals.values()) { const value = signal.deref(); if (value) this.signalControllers.get(value)?.abort(error); }
     for (const cleanup of this.signalCleanup.values()) cleanup();
     for (const remote of this.remotes.values()) this.finalizer.unregister(remote);
-    this.objects.clear(); this.remotes.clear(); this.signals.clear(); this.published.clear();
-    this.signalCleanup.clear(); this.generations.clear(); this.promises.clear(); this.syncResults.clear(); this.callInputs.clear();
+    this.objects.clear(); this.remotes.clear(); this.signals.clear(); this.published.clear(); this.snapshots.clear();
+    this.signalCleanup.clear(); this.generations.clear(); this.promises.clear(); this.subscriptions.clear();
+    this.syncResults.clear(); this.callInputs.clear();
   }
 }

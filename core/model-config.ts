@@ -12,7 +12,10 @@ import { join, resolve, dirname } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { Logger } from "./logger.ts";
 import { proxyURL, timeoutSeconds, withModelResponse } from "./model-http.ts";
+import { normalizeProxyURL, proxyAddressError, redactProxyURL } from "./network-proxy.ts";
+import { defaultDownloadMode, normalizeDownloadSettings, type DownloadSettings } from "./download-sources.ts";
 import type { ModelConnection } from "./model-connection.ts";
+import type { ModelPreset } from "./plugin-api.ts";
 import { modelContextMetadata } from "./model-context.ts";
 import { reasoningLanguageMessages } from "./reasoning-language.ts";
 import { validateReasoningCompatibility, type ReasoningCompatibility } from "./reasoning-compatibility.ts";
@@ -61,6 +64,15 @@ export interface ModelDefinition {
   cache_prefix_for?: string;
   cache_cost_baseline?: CacheCostBaseline;
 }
+// A masked legacy value must stay distinct from an empty URL (opt in to the environment).
+function storedProxyURL(value: unknown): string {
+  if (typeof value !== "string" || !value.trim()) return "";
+  const url = normalizeProxyURL(value);
+  if (url) return url;
+  const masked = redactProxyURL(value);
+  return /^http:\/\/\*\*\*@[^/?#@]+$/.test(masked) ? masked : "[旧代理地址已隐藏]";
+}
+
 export class ModelConfigError extends Error {
   status: number;
   constructor(message: string, status = 400) {
@@ -327,6 +339,37 @@ export function modelConfigurationError(
   if (provider.protocol === "dashscope" && model.type !== "embedding")
     return "DashScope 原生协议当前仅支持 Embedding；对话模型请使用 OpenAI 兼容协议";
   return null;
+}
+
+const presetFields = new Set(["id", "label", "types", "protocol", "baseUrl", "mark", "note"]);
+
+/** Validate public defaults with the same protocol and endpoint rules as a saved connection. */
+export function normalizeModelPreset(input: unknown): ModelPreset {
+  if (!object(input) || Object.keys(input).some(key => !presetFields.has(key)))
+    throw new ModelConfigError("模型预设只能提供公开的连接信息");
+  const { types, protocol, baseUrl, label, mark, note } = input;
+  if (!Array.isArray(types) || !types.length || types.length > MODEL_TYPES.length ||
+      new Set(types).size !== types.length || ![...types].every(type => MODEL_TYPES.includes(type)))
+    throw new ModelConfigError("请选择有效且不重复的模型类型");
+  if (typeof baseUrl !== "string" || !/^https?:\/\//i.test(baseUrl) || /[\s\\?#]/.test(baseUrl))
+    throw new ModelConfigError("模型预设需要完整的 HTTP 或 HTTPS 服务地址");
+  // Saving the draft validates the normalized URL again after percent encoding.
+  const endpoint = text(baseURL(baseUrl), "API 地址", 2048);
+  for (const type of types) {
+    const issue = modelConfigurationError({ type }, { protocol, base_url: endpoint });
+    if (issue) throw new ModelConfigError(issue);
+  }
+  const display = (value: unknown, field: string, max: number) => {
+    const result = text(value, field, max);
+    if (/\p{Bidi_Control}/u.test(result)) throw new ModelConfigError("预设文字不能包含双向控制字符");
+    return result;
+  };
+  return {
+    id: id(input.id, "预设 ID"), label: display(label, "预设名称", 80),
+    types: [...types], protocol, baseUrl: endpoint,
+    ...(mark === undefined ? {} : { mark: display(mark, "预设标记", 4) }),
+    ...(note === undefined ? {} : { note: display(note, "预设说明", 240) }),
+  };
 }
 
 function modelRecord(model: ModelDefinition) {
@@ -657,6 +700,60 @@ export class ModelConfig {
       else disk.web.lan_address = lan_address;
       // The listener owns the active binding and credentials until the switch completes.
       return this.persist(disk, revision, "控制台访问设置已保存");
+    });
+    this.queue = task.catch(() => {});
+    return task;
+  }
+  /** 下载源独立于出网代理，关闭代理时仍可使用镜像。 */
+  networkSettings() {
+    const raw = readFileSync(this.file, "utf8");
+    const disk = parseConfig(raw);
+    const network = disk.network ?? {};
+    let downloads: Required<DownloadSettings>;
+    try { downloads = normalizeDownloadSettings(network); }
+    catch {
+      // 与启动时一致。手改的无效地址可能含凭据，不能回传给浏览器。
+      downloads = { download_mode: "github", mirror_url: "" };
+    }
+    return {
+      revision: hash(raw),
+      settings: {
+        ...downloads,
+        enabled: network.enabled === true,
+        url: storedProxyURL(network.url),
+        no_proxy: typeof network.no_proxy === "string" ? network.no_proxy : "",
+      },
+    };
+  }
+  setNetworkSettings(revision: string, settings: DownloadSettings & { enabled?: boolean; url?: string; no_proxy?: string }) {
+    const task = this.queue.then(async () => {
+      const raw = await readFile(this.file, "utf8");
+      if (!revision || hash(raw) !== revision)
+        throw new ModelConfigError("网络设置已变化，请刷新后重新编辑", 409);
+      const disk = parseConfig(raw);
+      const next = { ...disk.network, ...settings };
+      const enabled = next.enabled === true;
+      const no_proxy = typeof next.no_proxy === "string" ? next.no_proxy : "";
+      const rawURL = typeof next.url === "string" ? next.url.trim() : "";
+      let url = normalizeProxyURL(rawURL);
+      if (rawURL && !url) {
+        // v0.1.25 accepted proxy credentials. A download-only edit must neither
+        // erase a legacy URL nor replace it with its mask or an environment proxy.
+        const old = disk.network;
+        if (!old?.url || (settings.url !== undefined && rawURL !== storedProxyURL(old.url)) ||
+            (enabled && (old.enabled !== true || no_proxy !== (old.no_proxy ?? ""))))
+          throw new ModelConfigError(proxyAddressError, 400);
+        url = old.url;
+      }
+      const downloads = normalizeDownloadSettings(next);
+      const known = { enabled, url, no_proxy, ...downloads };
+      if (enabled || url || no_proxy || downloads.download_mode !== defaultDownloadMode || downloads.mirror_url ||
+          Object.keys(disk.network ?? {}).some(key => !Object.hasOwn(known, key)))
+        disk.network = { ...disk.network, ...known };
+      else delete disk.network;
+      await this.persist(disk, revision, "网络设置已保存");
+      this.config.network = disk.network;
+      return this.networkSettings();
     });
     this.queue = task.catch(() => {});
     return task;

@@ -7,12 +7,16 @@ import { icon } from "./icons.js";
 import "../../market/assets/catalog-validation.js";
 
 const repositoryKey = value => typeof value === "string" ? value.replace(/\/$/, "").toLowerCase() : "";
+function iconSource(entry) {
+  const url = globalThis.whaleLifeCommunityIconURL?.(entry);
+  return url ? "/api/market-icons/" + url.split("/").pop() : null;
+}
 const image = url => url
   ? `<img class="community-plugin-image" src="${e(url)}" alt="" hidden decoding="async" referrerpolicy="no-referrer">`
   : "";
 
 export function communityImage(entry) {
-  return image(globalThis.whaleLifeCommunityIconURL?.(entry));
+  return image(iconSource(entry));
 }
 
 // Keep the existing artwork visible until the new image actually loads.
@@ -27,7 +31,7 @@ export function bindCommunityImages(container) {
 function installedIconURL(state, plugin) {
   const catalog = state?.publishedStore || state?.bundledStore;
   const entry = catalog?.community.find(item => item.id === plugin.id);
-  const url = entry && globalThis.whaleLifeCommunityIconURL?.(entry);
+  const url = entry && iconSource(entry);
   if (!url) return null;
   if (plugin.repository != null)
     return repositoryKey(plugin.repository) === repositoryKey(entry.repository) ? url : null;

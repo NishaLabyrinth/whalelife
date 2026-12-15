@@ -5,6 +5,7 @@
 import { readFileSync } from "node:fs";
 import { readPublishedCommunityReviews } from "./community-reviews.ts";
 import { readOfficialRegistry } from "./official-update-registry.ts";
+import { networkFetch } from "./network-proxy.ts";
 import type { ReviewedCommunityEntry } from "./community-packages.ts";
 import { compatibleHostFloor } from "./package-host-range.ts";
 
@@ -66,7 +67,7 @@ function verifiedTarget(entry: Metadata, installed: string, host: string, platfo
 
 async function readCommunityUpdates(signal: AbortSignal) {
   let incomplete = false;
-  const reviews = await readPublishedCommunityReviews(signal, fetch, () => { incomplete = true; });
+  const reviews = await readPublishedCommunityReviews(signal, networkFetch, () => { incomplete = true; });
   return { reviews, incomplete };
 }
 
