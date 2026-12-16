@@ -7,6 +7,8 @@ import { isContextHistoryRow } from "./session-background.ts";
 export type ContextPolicy = {
   /** Automatic creation only; existing valid diaries remain part of history when disabled. */
   diary_enabled?: boolean;
+  /** Opt in per session to one smaller, budgeted retry after an explicit output truncation. */
+  diary_retry_on_length?: boolean;
   /** Omitted by old clients; explicit legacy settings keep their historical semantics. */
   memory_mode?: "full" | "diary" | "legacy";
   compression_trigger_percent?: number;
@@ -29,8 +31,9 @@ export function contextPolicy(config: any, saved: any = {}): ContextPolicy {
   const mode = selected(saved) ?? selected(config) ?? "full";
   return {
     memory_mode: mode,
-    // Omit the new switch for legacy round trips so old clients preserve their explicit contract.
+    // Keep legacy round trips intact. Only a session's explicit opt-in permits an extra request.
     ...(mode === "legacy" ? {} : { diary_enabled: mode === "diary" }),
+    ...(mode !== "legacy" && saved.diary_retry_on_length === true ? { diary_retry_on_length: true } : {}),
     compression_trigger_percent: saved.compression_trigger_percent ?? config.compression_trigger_percent ?? 80,
     compression_target_percent: saved.compression_target_percent ?? config.compression_target_percent ?? 50,
     history_enabled: saved.history_enabled ?? config.history_enabled ??
@@ -48,6 +51,8 @@ export function validateContext(input: any): ContextPolicy {
   if (!input || typeof input !== "object" || Array.isArray(input)) throw Error("上下文选项无效");
   if (input.diary_enabled !== undefined && typeof input.diary_enabled !== "boolean")
     throw Error("自动日记开关必须为布尔值");
+  if (input.diary_retry_on_length !== undefined && typeof input.diary_retry_on_length !== "boolean")
+    throw Error("日记截断重试开关必须为布尔值");
   if (input.recent_lines !== undefined && (!Number.isInteger(input.recent_lines) ||
       input.recent_lines < 0 || input.recent_lines > 1000)) throw Error("旧历史条数无效");
   const policy = contextPolicy({}, input);

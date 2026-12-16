@@ -26,13 +26,20 @@ async function digest(file) {
 // Read only files explicitly named by the plugin's own build tool.
 async function inventory(directory, plugin, release) {
   const manifest = join(directory, "BUILD.json");
-  const build = await readJSON(manifest);
-  if (build.version !== release.version || (plugin.id === "qq" && build.mode !== "desktop"))
-    throw Error("构建版本或 QQ 桌面模式不匹配");
+  const raw = await readFile(manifest);
+  const build = JSON.parse(raw.toString("utf8"));
+  if (build.version !== release.version) throw Error("构建版本不匹配");
+  if (plugin.id === "qq") {
+    const { platform, arch } = release;
+    const mode = platform === "win32" && arch === "x64" ? "desktop"
+      : platform === "linux" && (arch === "x64" || arch === "arm64") ? "external" : null;
+    if (!mode || build.platform !== `${platform}-${arch}` || build.mode !== mode)
+      throw Error("QQ 构建平台或模式与目标发行记录不匹配");
+  }
   const files = Array.isArray(build.files)
     ? build.files.map(item => ({ path: item.path, sha256: item.sha256 }))
     : Object.entries(build.files).map(([path, sha256]) => ({ path, sha256 }));
-  files.push({ path: "BUILD.json", sha256: await digest(manifest) });
+  files.push({ path: "BUILD.json", sha256: sha().update(raw).digest("hex") });
   files.sort(byPath);
   const seen = new Set();
   for (const file of files) {
@@ -103,15 +110,19 @@ export async function cacheBuild({ plugin, release, checkout, cache }) {
 }
 
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
-  const [id, checkout, cache] = process.argv.slice(2);
-  if (!id || !checkout || process.argv.length > 5)
-    throw Error("用法：node market/tools/cache-official.mjs 插件ID 插件源码目录 [缓存目录]");
+  const args = process.argv.slice(2);
+  const target = args.at(-1)?.startsWith("--target=") ? args.pop().slice(9) : undefined;
+  const [id, checkout, cache] = args;
+  if (!id || !checkout || args.length > 3 || (target !== undefined &&
+      (id !== "qq" || !["win32-x64", "linux-x64", "linux-arm64"].includes(target))))
+    throw Error("用法：node market/tools/cache-official.mjs 插件ID 插件源码目录 [缓存目录] [--target=QQ目标平台]");
+  const [platform, arch] = target ? target.split("-") : [process.platform, process.arch];
   const catalog = await readJSON(join(root, "market/official-releases.json"));
   const plugin = catalog.plugins.find(entry => entry.id === id);
   const commit = execFileSync("git", ["-C", checkout, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
   const release = plugin?.verifiedReleases.find(entry => !entry.recognitionOnly && entry.sourceCommit === commit &&
-    entry.platform === process.platform && entry.arch === process.arch);
-  if (!release?.sha256) throw Error("没有为当前平台核验此版本");
+    entry.platform === platform && entry.arch === arch);
+  if (!release?.sha256) throw Error("没有为目标平台核验此版本");
   const result = await cacheBuild({ plugin, release, checkout: resolve(checkout), cache: resolve(cache ?? defaultCache) });
   console.log(id, release.version, result.sha256, result.fileCount + " 个文件", result.sizeBytes + " 字节");
 }

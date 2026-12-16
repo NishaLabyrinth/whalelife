@@ -35,6 +35,49 @@ test("compact context keeps cache percentage and reference cost in one line with
   assert.match(full, /最近请求实测：输入 2,000 \+ 输出 100 = 2,100 tokens/);
 });
 
+test("calibrated context distinguishes current input and output reserve from the previous request and its charge", () => {
+  const value = context();
+  Object.assign(value.context_estimate, { source: "estimate", calibrated: true });
+  value.usage.reported_cost = { amount: 0.012, currency: "CNY" };
+  const compact = renderContextMeter(value, true), full = renderContextMeter(value);
+  assert.equal(label(compact), "上下文 40.00% · 实测校准 · 缓存 75% · 本次回传 0.012 CNY");
+  assert.doesNotMatch(compact, /<progress|<p>|<form|<details|<br/);
+  assert.match(full, /<strong>40.00% · 实测校准<\/strong>/);
+  assert.match(full, /<progress [^>]*value="40"[^>]*aria-label="上下文实测校准占用"/);
+  assert.match(full, /预计输入 3,000 \+ 预留输出 1,000 = 4,000 tokens/);
+  for (const html of [compact, full]) {
+    assert.match(html, /预计输入 3,000 \+ 预留输出 1,000/);
+    assert.match(html, /上次实测输入.*新增.*变化.*估算/);
+    assert.match(html, /最近请求实测：输入 2,000 \+ 输出 100 = 2,100 tokens/);
+    assert.match(html, /命中 1,500 tokens；未命中 500 tokens；命中率 75%/);
+    assert.match(html, /接口回传费用：0.012 CNY。实际扣款以服务商账单为准。/);
+    assert.match(html, /仅对应最近一次模型请求，不含同轮其他工具调用或日记整理请求/);
+  }
+  assert.equal(value.context_estimate.source, "estimate");
+});
+
+test("calibration is explicit and cannot imply a known capacity or manufacture usage", () => {
+  const value = context();
+  for (const calibrated of [undefined, false, "true", 1]) {
+    Object.assign(value.context_estimate, { source: "estimate", calibrated });
+    for (const compact of [true, false]) {
+      const html = renderContextMeter(value, compact);
+      assert.match(html, /当前估算：输入 3,000 \+ 预留输出 1,000/);
+      assert.doesNotMatch(html, /实测校准|上次实测输入/);
+    }
+  }
+  value.context_estimate.calibrated = true;
+  value.model.context_window = null;
+  value.usage = null;
+  const compact = renderContextMeter(value, true), full = renderContextMeter(value);
+  assert.equal(label(compact), "上下文 容量未知 · 实测校准 · 缓存未报告 · 价格未知");
+  assert.match(full, /填写模型上下文上限/);
+  for (const html of [full, compact]) {
+    assert.match(html, /实测明细暂不可用/);
+    assert.doesNotMatch(html, /40.00%|<progress|尚无此模型和人格的实测记录|最近请求实测：输入|NaN|undefined/);
+  }
+});
+
 test("a reported charge takes precedence and labels this request in chat and memory", () => {
   const value = context();
   for (const [amount, currency] of [[0.000123456789, "USD"], [0, "CNY"]] as const) {

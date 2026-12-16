@@ -252,9 +252,13 @@ test("knowledge view escapes sources and separates measured cumulative usage fro
   assert.match(html, /含 1 次未报告用量请求/);
   assert.match(
     html,
-    /name="daily_memory_tokens" required min="0" max="10000000" step="1" value="20000"/,
+    /name="daily_memory_tokens" required min="0" max="10000000" step="1" value="500000"/,
   );
   assert.match(html, /0 会停止后续整理。已有有效日记仍可使用/);
+  assert.match(html, /name="unlimited_memory_tokens">不限制每日整理额度/);
+  assert.match(html, /高额费用[^<]*服务商账单/);
+  app.state.memoryDetails.settings = { unlimited_memory_tokens: "true" };
+  assert.doesNotMatch(renderMemory(app), /name="unlimited_memory_tokens" checked/);
 });
 
 test("daily memory budget can be set to zero independently from retrieval settings", async (t) => {
@@ -291,10 +295,83 @@ test("daily memory budget can be set to zero independently from retrieval settin
         half_life_days: 30,
         recall_tokens: 800,
         daily_memory_tokens: 0,
+        unlimited_memory_tokens: false,
       },
       memberships: ["team"],
     },
   ]);
+  assert.deepEqual(app.errors, []);
+});
+
+test("the unlimited control preserves the disabled numeric value and only posts a changed budget", async t => {
+  const app = fixture("knowledge");
+  const form: any = { querySelector: () => ({}) };
+  const daily = { disabled: false, value: "42000" };
+  const unlimited: any = { checked: false };
+  app.nodes["#memory-settings-form"] = form;
+  app.nodes["#memory-daily-limit"] = daily;
+  app.nodes["#memory-unlimited"] = unlimited;
+  const retrieval = { enabled: true, half_life_days: 30, recall_tokens: 900 };
+  const saved = { ...retrieval, recall_tokens: 800, daily_memory_tokens: 42000 };
+  app.state.memoryDetails = { settings: saved, memberships: [] };
+  const posts: any[] = [];
+  t.mock.method(globalThis, "FormData", function () {
+    const data = new Map([["enabled", "on"], ["half_life_days", "30"], ["recall_tokens", "900"]]);
+    if (unlimited.checked) data.set("unlimited_memory_tokens", "on");
+    if (!daily.disabled) data.set("daily_memory_tokens", daily.value);
+    return data as any;
+  });
+  t.mock.method(globalThis, "fetch", async (_path: any, init: any) => {
+    if (init.method === "POST") {
+      const { settings } = JSON.parse(init.body);
+      posts.push(settings);
+      Object.assign(saved, settings);
+    }
+    return new Response(JSON.stringify(String(_path).startsWith("/api/memory/knowledge?")
+      ? { settings: saved, memberships: [] } : null));
+  });
+  const submit = async () => {
+    await form.onsubmit({ preventDefault() {} });
+    bindMemory(app);
+  };
+  bindMemory(app);
+  await submit();
+  assert.deepEqual(posts[0], retrieval);
+  unlimited.checked = true;
+  unlimited.onchange();
+  assert.equal(daily.disabled, true);
+  await submit();
+  assert.deepEqual(posts[1], { ...retrieval, unlimited_memory_tokens: true });
+  const html = renderMemory(app);
+  assert.match(html, /name="unlimited_memory_tokens" checked/);
+  assert.match(html, /name="daily_memory_tokens"[^>]*value="42000" disabled/);
+  await submit();
+  assert.deepEqual(posts[2], retrieval);
+  unlimited.checked = false;
+  unlimited.onchange();
+  assert.equal(daily.disabled, false);
+  assert.equal(daily.value, "42000");
+  await submit();
+  assert.deepEqual(posts[3], { ...retrieval, unlimited_memory_tokens: false });
+  assert.deepEqual(app.errors, []);
+});
+
+test("joining a space does not submit a first budget choice or replay an old unlimited setting", async t => {
+  const app: any = fixture("spaces");
+  const toggle: any = { dataset: { spaceJoined: "false", spaceToggle: "team" } };
+  app.content.querySelectorAll = (selector: string) => selector === "[data-space-toggle]" ? [toggle] : [];
+  const retrieval = { enabled: true, half_life_days: 30, recall_tokens: 800 };
+  const posts: any[] = [];
+  t.mock.method(globalThis, "fetch", async (_path: any, init: any) => {
+    if (init.method === "POST") posts.push(JSON.parse(init.body));
+    return new Response(JSON.stringify({}));
+  });
+  for (const budget of [{ daily_memory_tokens: 20000 }, { daily_memory_tokens: 0, unlimited_memory_tokens: true }]) {
+    app.state.memoryDetails = { settings: { ...retrieval, ...budget }, memberships: [] };
+    bindMemory(app);
+    await toggle.onclick();
+    assert.deepEqual(posts.at(-1), { id: "one", settings: retrieval, memberships: ["team"] });
+  }
   assert.deepEqual(app.errors, []);
 });
 

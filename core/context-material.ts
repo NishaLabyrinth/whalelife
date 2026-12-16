@@ -158,17 +158,15 @@ function diaryBoundaries(rows: any[]) {
   let awaitingReply = false;
   for (let index = 0; index < rows.length; index++) {
     const row = rows[index];
-    if (row.type !== "plugin_context" && row.role === "user") awaitingReply = true;
-    else if (row.type !== "plugin_context" && row.role === "assistant") awaitingReply = false;
+    if (row.type !== "plugin_context" && row.role === "user") {
+      // Consecutive user messages can be additions to one question.
+      if (index > 0 && !awaitingReply) boundaries.add(index);
+      awaitingReply = true;
+    } else if (row.type !== "plugin_context" && row.role === "assistant") awaitingReply = false;
     // A long receipt may span many diary requests, but never split a part's text.
     // A receipt can arrive while chatting; don't separate an existing question from its answer.
     if (row.type === "plugin_context" && Number.isSafeInteger(row.part_index) && row.part_index >= 0 &&
         Number.isSafeInteger(row.part_count) && row.part_index < row.part_count && !awaitingReply) boundaries.add(index + 1);
-  }
-  for (let end = 1; end < rows.length; end++) {
-    // A new user message is the beginning of the next exchange, not part of the old one.
-    if (rows[end].role !== "user") continue;
-    boundaries.add(end);
   }
   // The current input is separate from rows. A completed final old exchange may
   // be needed when it alone is large; the new user input is never summarized.
@@ -189,7 +187,7 @@ export function diaryPrefix(rows: any[], removedTokens: number, cost: (rows: any
   return rows.slice(0, boundaries[low]);
 }
 
-/** Fit the actual maintenance request, keeping complete exchanges and one model call. */
+/** Fit the actual maintenance request without splitting exchanges. */
 export function fittingDiaryPrefix(rows: any[], fits: (rows: any[]) => boolean) {
   const boundaries = diaryBoundaries(rows);
   let low = 0, high = boundaries.length - 1, accepted = 0;

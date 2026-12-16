@@ -529,14 +529,10 @@ export async function startWeb(config: any, services: any, runtime: any) {
         memoryUrl.pathname === "/api/memory/settings"
       ) {
         const input = await body(req);
-        return send(
-          200,
-          await services.memoryEngine.settings(
-            input.id,
-            input.settings,
-            input.memberships,
-          ),
-        );
+        const saved = await services.memoryEngine.settings(input.id, input.settings, input.memberships);
+        if (input.settings?.daily_memory_tokens !== undefined || input.settings?.unlimited_memory_tokens !== undefined)
+          sessions.diaries?.start(input.id, undefined, true);
+        return send(200, saved);
       }
       if (req.method === "POST" && memoryUrl.pathname === "/api/memory/spaces")
         return send(
@@ -555,7 +551,7 @@ export async function startWeb(config: any, services: any, runtime: any) {
         memoryUrl.pathname === "/api/session/context"
       ) {
         const input = await body(req);
-        return send(200, await sessions.updateContext(input.id, input.context));
+        return send(200, await sessions.updateContext(input.id, input.context, input.diary_budget));
       }
       if (
         req.method === "POST" &&

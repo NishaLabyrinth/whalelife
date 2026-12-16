@@ -106,9 +106,9 @@ async function initialize(
   modelConfig.diagnostics = diagnostics;
   const memory = new Memory(resolve(root, config.memory.root), logger);
   await memory.init();
-  const memoryEngine = new MemoryEngine(memory);
+  const memoryEngine = new MemoryEngine(memory, config.memory);
   (memory as any).engine = memoryEngine;
-  await memoryEngine.recoverSummaries();
+  const pendingDiaries = await memoryEngine.recoverSummaries();
   for (const [id, p] of Object.entries<any>(config.personas)) {
     const file = resolve(root, p.file);
     await mkdir(dirname(file), { recursive: true });
@@ -192,7 +192,7 @@ async function initialize(
     sessions.memoryMaintenance || !!(id && sessions.blockedSessions.has(id));
   memoryEngine.inputEditGuard = (id) => {
     if (sessions.memoryMaintenance || sessions.blockedSessions.has(id) ||
-        sessions.locks.has(id) || sessions.channelOperations.has(id)) throw Error("会话正在处理，请结束后排除历史输入");
+        sessions.locks.has(id) || sessions.diaries.busy(id) || sessions.channelOperations.has(id)) throw Error("会话正在处理，请结束后排除历史输入");
     sessions.locks.add(id);
     return () => { sessions.locks.delete(id); };
   };
@@ -223,6 +223,7 @@ async function initialize(
     await runtime.scan();
     await toolOrder.remember(tools.entries.keys());
     runtime.events.emit("whalelife/ready", { at: new Date().toISOString() });
+    for (const id of pendingDiaries) sessions.diaries.start(id);
     logger.info("核心就绪");
   }
   const finishConsoleStartup = watchConsoleStartup(root, hostStarting, async coldStart => {

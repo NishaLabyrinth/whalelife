@@ -2,7 +2,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Additional terms under AGPLv3 Section 7: see LICENSE-ADDITIONAL.
  */
-import { estimateTokens } from "./memory-engine.ts";
+import { estimateTokens, LEGACY_DAILY_MEMORY_TOKENS } from "./memory-engine.ts";
 import { memoryWindow, type ContextPolicy } from "./session-context.ts";
 import { collectOrigins, originOf, speakerOf, SPEAKER_MEMORY_GUIDANCE } from "./provenance.ts";
 import { timezone, messageTime, timestamp, collectTimes, TIME_GUIDANCE } from "./time.ts";
@@ -227,7 +227,7 @@ export async function shouldDeferShortToLong(options: LongOptions) {
     const budget = estimateTokens(JSON.stringify(prepared.messages)) + LONG_OUTPUT_TOKENS;
     const state = await engine.state(options.id);
     const used = state.daily?.day === new Date().toISOString().slice(0, 10) ? state.daily.reserved : 0;
-    return (!options.limit || budget <= options.limit) && used + budget <= (state.settings.daily_memory_tokens ?? 20000);
+    return (!options.limit || budget <= options.limit) && used + budget <= (state.settings.daily_memory_tokens ?? LEGACY_DAILY_MEMORY_TOKENS);
   } catch {
     options.signal?.throwIfAborted();
     options.services.logger.warn("长期整理预检失败，继续当前对话", { error: "准备失败，未请求模型或推进长期进度" });

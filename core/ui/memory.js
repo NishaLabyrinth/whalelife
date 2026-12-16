@@ -4,7 +4,7 @@
  */
 import { api, escapeHTML as e, viewedSession, sessionName } from "./api.js";
 import { icon } from "./icons.js";
-import { renderContextPanel, bindContextSettings } from "./context.js";
+import { renderContextPanel, bindContextSettings, DEFAULT_DIARY_LIMIT } from "./context.js";
 const bytes = (n) =>
   n < 1024
     ? `${n} B`
@@ -295,7 +295,17 @@ function renderKnowledge(s, data) {
       })
       .join("") ||
     '<p class="empty">暂无匹配记忆。可以调整关键词；没有相关内容时不会强行带入。</p>'
-  }</div>${renderKnowledgePaging(s, data)}${data.trace ? `<details class="memory-recall-trace"><summary>上次聊天的自动检索</summary><p class="muted">这是上次聊天补充相关记忆的记录，不是当前搜索结果；检索本身不调用模型。</p><p class="muted">查询：${e(data.trace.query || "（无）")} · 选中 ${data.trace.selected?.length || 0} 条 · 估算 ${Number(data.trace.estimated_tokens || 0).toLocaleString()} tokens</p></details>` : ""}<details class="memory-settings"><summary>自动检索与用量</summary><p class="muted">聊天时按话题补充未带入上下文的记忆，例如插件经历、共享空间记录，或已整理成日记的旧对话细节。完整原文已在上下文时会跳过相同正文。检索不额外调用模型，补充内容计入本轮输入 token。</p><form id="memory-settings-form"><div class="context-fields"><label>普通经历半衰期（天）<input type="number" name="half_life_days" required min="1" max="3650" value="${e(settings.half_life_days ?? 30)}"><small>仅影响额外检索的排序，不删除原文，也不按天压缩对话。</small></label><label>额外检索片段上限（估算 token）<input type="number" name="recall_tokens" required min="0" max="4000" value="${e(settings.recall_tokens ?? 800)}"><small>默认 800，仅限制额外补充的相关片段，不是完整上下文预算。</small></label><label>每日记忆整理额度（估算 token）<input type="number" name="daily_memory_tokens" required min="0" max="10000000" step="1" value="${e(settings.daily_memory_tokens ?? 20000)}"><small>仅在触发整理时消耗；关闭自动日记不会生成新日记，0 会停止后续整理。已有有效日记仍可使用；大上下文可按单次估算提高额度。</small></label></div><div class="row memory-actions"><label><input type="checkbox" name="enabled" ${settings.enabled !== false ? "checked" : ""}>启用自动记忆召回</label><div class="spacer"></div><button class="btn primary small" type="submit">保存记忆设置</button></div></form><div class="memory-usage"><p>聊天累计：${e(usageText(usage.chat))}</p><p>记忆整理累计：${e(usageText(usage.memory))}</p><small class="muted">历史累计包含旧机制消耗，清理旧摘要不会清零用量。按服务返回用量统计；未报告用量的请求无法计入准确 token，与单次上下文占用分开。</small></div></details>`;
+  }</div>${renderKnowledgePaging(s, data)}${data.trace ? `<details class="memory-recall-trace"><summary>上次聊天的自动检索</summary><p class="muted">这是上次聊天补充相关记忆的记录，不是当前搜索结果；检索本身不调用模型。</p><p class="muted">查询：${e(data.trace.query || "（无）")} · 选中 ${data.trace.selected?.length || 0} 条 · 估算 ${Number(data.trace.estimated_tokens || 0).toLocaleString()} tokens</p></details>` : ""}<details class="memory-settings"><summary>自动检索与用量</summary><p class="muted">聊天时按话题补充未带入上下文的记忆，例如插件经历、共享空间记录，或已整理成日记的旧对话细节。完整原文已在上下文时会跳过相同正文。检索不额外调用模型，补充内容计入本轮输入 token。</p><form id="memory-settings-form"><div class="context-fields"><label>普通经历半衰期（天）<input type="number" name="half_life_days" required min="1" max="3650" value="${e(settings.half_life_days ?? 30)}"><small>仅影响额外检索的排序，不删除原文，也不按天压缩对话。</small></label><label>额外检索片段上限（估算 token）<input type="number" name="recall_tokens" required min="0" max="4000" value="${e(settings.recall_tokens ?? 800)}"><small>默认 800，仅限制额外补充的相关片段，不是完整上下文预算。</small></label>
+      <label>每日记忆整理额度（估算 token）
+        <input type="number" id="memory-daily-limit" name="daily_memory_tokens" required min="0" max="10000000" step="1" value="${e(settings.daily_memory_tokens ?? DEFAULT_DIARY_LIMIT)}"${settings.unlimited_memory_tokens === true ? " disabled" : ""}>
+        <small>仅在触发整理时消耗；关闭自动日记不会生成新日记。限额模式下，0 会停止后续整理。已有有效日记仍可使用。</small>
+      </label>
+    </div>
+    <div class="row context-options">
+      <label><input type="checkbox" id="memory-unlimited" autocomplete="off" aria-describedby="memory-budget-hint" name="unlimited_memory_tokens"${settings.unlimited_memory_tokens === true ? " checked" : ""}>不限制每日整理额度</label>
+      <small id="memory-budget-hint">不限制可能产生高额费用。取消勾选可恢复原额度。额度只用于本会话的记忆整理，实际费用以服务商账单为准。</small>
+    </div>
+    <div class="row memory-actions"><label><input type="checkbox" name="enabled" ${settings.enabled !== false ? "checked" : ""}>启用自动记忆召回</label><div class="spacer"></div><button class="btn primary small" type="submit">保存记忆设置</button></div></form><div class="memory-usage"><p>聊天累计：${e(usageText(usage.chat))}</p><p>记忆整理累计：${e(usageText(usage.memory))}</p><small class="muted">历史累计包含旧机制消耗，清理旧摘要不会清零用量。按服务返回用量统计；未报告用量的请求无法计入准确 token，与单次上下文占用分开。</small></div></details>`;
 }
 function renderSpaces(s, data) {
   const joined = new Set(joinedSpaces(data).map((space) => space.id));
@@ -469,7 +479,10 @@ export function bindMemory(app) {
       );
   });
   const settingsForm = root.querySelector("#memory-settings-form");
-  if (settingsForm)
+  if (settingsForm) {
+    const unlimited = root.querySelector("#memory-unlimited");
+    const daily = root.querySelector("#memory-daily-limit");
+    if (unlimited && daily) unlimited.onchange = () => { daily.disabled = unlimited.checked; };
     settingsForm.onsubmit = async (event) => {
       event.preventDefault();
       const button = settingsForm.querySelector("button[type=submit]");
@@ -477,13 +490,22 @@ export function bindMemory(app) {
       try {
         assertSession();
         const data = new FormData(settingsForm);
+        const saved = s.memoryDetails.settings || {};
+        const unlimitedNow = data.has("unlimited_memory_tokens");
+        const amount = Number(data.get("daily_memory_tokens"));
+        // Editing recall alone must not count as choosing a daily budget.
+        const budget = {};
+        if (!unlimitedNow && data.has("daily_memory_tokens") && amount !== (saved.daily_memory_tokens ?? DEFAULT_DIARY_LIMIT))
+          budget.daily_memory_tokens = amount;
+        if (budget.daily_memory_tokens !== undefined || unlimitedNow !== (saved.unlimited_memory_tokens === true))
+          budget.unlimited_memory_tokens = unlimitedNow;
         await api("/api/memory/settings", {
           id: loadedSession,
           settings: {
             enabled: data.has("enabled"),
             half_life_days: Number(data.get("half_life_days")),
             recall_tokens: Number(data.get("recall_tokens")),
-            daily_memory_tokens: Number(data.get("daily_memory_tokens")),
+            ...budget,
           },
           memberships:
             s.memoryDetails.memberships ||
@@ -496,6 +518,7 @@ export function bindMemory(app) {
         button.disabled = false;
       }
     };
+  }
   root.querySelector("[data-space-create]")?.addEventListener("click", () =>
     app.dialog(
       "新建共享空间",
@@ -521,9 +544,10 @@ export function bindMemory(app) {
         if (button.dataset.spaceJoined === "true")
           memberships.delete(button.dataset.spaceToggle);
         else memberships.add(button.dataset.spaceToggle);
+        const { enabled, half_life_days, recall_tokens } = s.memoryDetails.settings;
         await api("/api/memory/settings", {
           id: loadedSession,
-          settings: s.memoryDetails.settings,
+          settings: { enabled, half_life_days, recall_tokens },
           memberships: [...memberships],
         });
         await loadMemory(app);

@@ -8,6 +8,7 @@ import { glmRateLimitReason } from "./glm-compat.ts";
 import { claudeModelListHeaders } from "./claude-compat.ts";
 import { randomUUID } from "node:crypto";
 import type { Diagnostics } from "./diagnostics.ts";
+import { DIARY_TIMEOUT, DIARY_TIMEOUT_SECONDS, startDiaryTimeout, type DiaryTimeoutPhase } from "./diary-timeout.ts";
 
 export type ModelResponseTrace = {
   emit(kind: string, data: any): void;
@@ -131,6 +132,21 @@ export class ModelRequestError extends Error {
 }
 
 export class ModelImageInputUnsupportedError extends ModelRequestError {}
+
+export class DiaryTimeoutError extends ModelRequestError {
+  readonly phase: DiaryTimeoutPhase;
+  constructor(phase: DiaryTimeoutPhase) {
+    const seconds = DIARY_TIMEOUT_SECONDS[phase];
+    const detail = {
+      first: `${seconds} 秒内未收到首段有效内容`,
+      idle: `连续 ${seconds} 秒未收到新内容`,
+      total: `请求总时长达到 ${seconds} 秒`,
+    }[phase];
+    super(`日记请求超时（${detail}），原文保留`, 504);
+    this.name = "DiaryTimeoutError";
+    this.phase = phase;
+  }
+}
 
 /** Classify only explicit input-modality errors. A generic "unsupported" cannot justify a second paid call. */
 export function upstreamModelError(status: number | undefined, body: any, secret?: string, headerId?: string | null): Error {
@@ -273,10 +289,11 @@ export async function withModelResponse<T>(
   provider: ModelTransport,
   endpoint: string,
   payload: unknown | undefined,
-  consume: (response: Response, trace?: ModelResponseTrace) => Promise<T>,
+  consume: (response: Response, trace?: ModelResponseTrace, progress?: () => void) => Promise<T>,
   externalSignal?: AbortSignal,
   diagnostics?: Diagnostics,
   privateChannelImages = false,
+  diaryTimeout?: typeof DIARY_TIMEOUT,
 ): Promise<T> {
   let capture: ReturnType<typeof requestCapture>;
   try { capture = requestCapture(diagnostics, provider, endpoint, privateChannelImages); } catch { /* Optional observer setup is best effort. */ }
@@ -304,7 +321,8 @@ export async function withModelResponse<T>(
   const dispatcher = proxy
     ? new ProxyAgent({ uri: proxy, proxyTunnel: true })
     : undefined;
-  const timeout = AbortSignal.timeout(seconds * 1000);
+  const diary = diaryTimeout === DIARY_TIMEOUT ? startDiaryTimeout(phase => new DiaryTimeoutError(phase)) : undefined;
+  const timeout = diary?.signal ?? AbortSignal.timeout(seconds * 1000);
   const signal = externalSignal
     ? AbortSignal.any([externalSignal, timeout])
     : timeout;
@@ -312,6 +330,7 @@ export async function withModelResponse<T>(
     if (!signal.aborted) return;
     if (externalSignal?.aborted && signal.reason === externalSignal.reason)
       throw signal.reason;
+    if (diary) throw signal.reason;
     throw new ModelRequestError(
       `模型请求超时（${seconds} 秒），请检查服务或调整超时时间`,
       504,
@@ -356,12 +375,16 @@ export async function withModelResponse<T>(
         response.headers.get("x-request-id") ?? response.headers.get("request-id"));
     }
     try {
-      return await consume(response, capture?.trace);
+      if (!diary) return await consume(response, capture?.trace);
+      const result = await consume(response, capture?.trace, diary.progress);
+      checkAbort();
+      return result;
     } catch (error) {
       checkAbort();
       throw error;
     }
   } finally {
+    diary?.dispose();
     if (dispatcher) await dispatcher.destroy();
   }
   };

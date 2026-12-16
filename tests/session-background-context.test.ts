@@ -102,13 +102,16 @@ test("diary selection can process a single full background part and a prefix of 
 
 test("diary source records distinguish persona-authored text from plugin reports", () => {
   const rows = [background(0), { ...background(1), author: "plugin" }];
-  const plan = diaryRequestPlan({ rows, scope: "session", timezone: "Asia/Shanghai", outputTokens: 1024, writtenAt: "2026-12-09T08:00:00Z" });
+  const plan = diaryRequestPlan({ rows, scope: "session", timezone: "Asia/Shanghai", outputTokens: 1024 });
   assert.match(plan.messages[0].content, /plugin_context.*不是用户发言/);
   const records = JSON.parse(plan.messages[1].content).records;
   assert.deepEqual(records.map((row: any) => row.author), ["persona", "plugin"]);
   assert.deepEqual(records.map((row: any) => row.role), ["background", "background"]);
   assert.deepEqual(records.map((row: any) => row.text), rows.map(row => row.text));
-  assert.equal(records[0].occurred_at, rows[0].occurred_at);
+  assert.equal(records[0].message_time, "2026-12-02 16:00 UTC+8（原时区未记录）");
+  assert.equal(records[0].occurred_at, "2026-12-01 15:00 UTC+8（原时区未记录）");
+  assert.equal(records[0].ts, undefined);
+  assert.equal(rows[0].occurred_at, "2026-12-01T07:00:00.000Z");
   assert.ok(diaryRowInScope(rows[0], "one", "persona:revision-a"));
   assert.equal(diaryRowInScope(rows[0], "two", "session"), false);
   assert.equal(diaryRowInScope(rows[0], "one", "persona:revision-b"), false);

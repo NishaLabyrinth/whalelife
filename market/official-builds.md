@@ -8,8 +8,8 @@
 
 | 插件 | 版本 | 程序文件数 | 此版验证的必需插件 |
 | --- | --- | ---: | --- |
-| QQ | 0.28.0 | 2925 | — |
-| QQ 空间 | 0.5.2 | 136 | QQ 0.22.0、0.23.0、0.24.0、0.25.0、0.26.0、0.26.1、0.27.0、0.27.1、0.28.0（最低 0.22.0） |
+| QQ | 0.29.0 | Windows x64 为 2925，Linux x64 和 ARM64 各 823 | — |
+| QQ 空间 | 0.5.2 | 136 | QQ 0.22.0、0.23.0、0.24.0、0.25.0、0.26.0、0.26.1、0.27.0、0.27.1、0.28.0、0.29.0（最低 0.22.0） |
 | 自主性 | 0.6.3 | 16 | — |
 | 图库 | 0.1.4 | 382 | — |
 | 网上冲浪 | 0.1.2 | 1239 | — |
@@ -21,9 +21,11 @@
 
 ## Linux 安装范围
 
-支持 Linux x64 和 ARM64 的官方插件包括自主性、网上冲浪、B 站、游戏平台和鲸湾商街。首次安装官方插件使用宿主随附的发行清单。旧版用户需要更新到包含这份清单的宿主或容器镜像。仅刷新商店无法替换随附清单。
+支持 Linux x64 和 ARM64 的官方插件包括 QQ、自主性、网上冲浪、B 站、游戏平台和鲸湾商街。首次安装官方插件使用宿主随附的发行清单。旧版用户需要更新到包含这份清单的宿主或容器镜像。仅刷新商店无法替换随附清单。
 
-QQ、QQ 空间、图库和视听理解的现有安装包带有 Windows 版原生组件，电脑与文件依赖 Windows 可执行程序。点「查看安装条件」可查看本机平台和已验证的平台。
+[QQ 0.29.0](https://github.com/iinukami/whalelife-plugin-qq/releases/tag/v0.29.0) 的 Linux 包仅提供外接模式，需要自备已登录的 OneBot v11 正向 WebSocket 服务。两个架构均在 glibc 和 musl 上用模拟协议端验证。Windows x64 沿用完整桌面包，已验证从 0.28.0 原地更新并保留配置、数据和启停状态。
+
+QQ 空间、图库和视听理解的现有安装包带有 Windows 版原生组件，电脑与文件依赖 Windows 可执行程序。点「查看安装条件」可查看本机平台和已验证的平台。
 
 自主性、网上冲浪、B 站、游戏平台和鲸湾商街在 WhaleLife 0.1.19 上通过 Linux 两种架构的安装验证。使用隔离的 Linux 虚拟机、Node.js 24 和空缓存，从控制台安装接口验证依赖、文件校验、插件加载、页面访问和重启识别。联网下载与安装分开验证，在宿主机核对 GitHub 附件的字节数和 SHA-256，虚拟机使用同一份附件响应下载请求。外部账号登录、在线服务及游戏业务不在本次验证范围内。
 
@@ -73,9 +75,23 @@ node ./market/tools/cache-official.mjs $pluginId $source
 
 缓存工具读取插件构建脚本生成的 `BUILD.json`，校验所有程序文件并按路径排序。gzip 解包后的首行是 `{"format":1,"files":[...]}` 加 LF，记录每个文件的相对路径、字节数和 SHA-256，随后依清单顺序连接原始内容。封装完成后再次比较整包摘要、文件数和字节数，通过后保存到 `.artifacts/official-packages/<sha256>.wlpkg.gz`。第三个参数可指定另一台实例的缓存准备目录。
 
+### QQ 按平台构建
+
+打包工具按发行清单的系统、架构和源码提交校验 `dist/qq/BUILD.json`。下表列出工具接受的构建组合。实际可安装版本以宿主随附的[发行清单](official-releases.json)为准。
+
+| 目标平台 | QQ 构建命令 | BUILD.platform | BUILD.mode |
+| --- | --- | --- | --- |
+| Windows x64 | `npm run build -- --desktop` | `win32-x64` | `desktop` |
+| Linux x64 | `npm run build -- --target=linux-x64` | `linux-x64` | `external` |
+| Linux ARM64 | `npm run build -- --target=linux-arm64` | `linux-arm64` | `external` |
+
+Linux 外接模式需要用户自行提供 OneBot v11 正向 WebSocket 服务，跳过 Windows 桌面组件准备步骤。各架构使用独立的干净检出目录，避免后一次构建覆盖 `dist/qq`。跨平台重建已登记的包时，在缓存命令末尾指定目标，例如 `node market/tools/cache-official.mjs qq <源码目录> --target=linux-arm64`。省略目标时沿用本机平台。目标未登记、模式或架构不符、文件或整包校验失败时均停止。
+
+新版本先在隔离清单中按平台验证空缓存安装、停启和重启识别，已有同平台版本还需验原地升级和子插件配置。保留旧版识别清单。发行附件上传、回读并核验通过后再更新正式目录与宿主随附清单。
+
 ### QQ 桌面组件
 
-QQ 0.22.0、0.23.0、0.24.0、0.25.0、0.26.0、0.26.1、0.27.0、0.27.1 和 0.28.0 桌面版使用相同的 NapCat 4.18.41 Shell、Framework 和 Frida 17.24.0 原生绑定。维护者可以使用插件作者 v0.19.3 Release 已提供的同版本原包，两项资产的 GitHub 摘要与当前 `engine.lock.json`、`desktop-engine.lock.json` 一致。第三方使用和再分发条件见插件的 `THIRD_PARTY_NOTICES.md` 与 NapCat 原许可证。[Shell 原包](https://github.com/iinukami/whalelife-plugin-qq/releases/download/v0.19.3/NapCat.Shell.Windows.Node.zip) · [Framework 原包](https://github.com/iinukami/whalelife-plugin-qq/releases/download/v0.19.3/NapCat.Framework.zip)
+QQ 0.22.0、0.23.0、0.24.0、0.25.0、0.26.0、0.26.1、0.27.0、0.27.1、0.28.0 和 0.29.0 桌面版使用相同的 NapCat 4.18.41 Shell、Framework 和 Frida 17.24.0 原生绑定。维护者可以使用插件作者 v0.19.3 Release 已提供的同版本原包，两项资产的 GitHub 摘要与当前 `engine.lock.json`、`desktop-engine.lock.json` 一致。第三方使用和再分发条件见插件的 `THIRD_PARTY_NOTICES.md` 与 NapCat 原许可证。[Shell 原包](https://github.com/iinukami/whalelife-plugin-qq/releases/download/v0.19.3/NapCat.Shell.Windows.Node.zip) · [Framework 原包](https://github.com/iinukami/whalelife-plugin-qq/releases/download/v0.19.3/NapCat.Framework.zip)
 
 0.23.0 保留了本次桌面构建中的文件换行。QQ 主程序和随包的图库入口均已从对应提交独立编译并逐字节比对。需要相同缓存字节时可直接使用本版商店附件。[QQ v0.23.0](https://github.com/iinukami/whalelife-plugin-qq/releases/tag/v0.23.0)
 

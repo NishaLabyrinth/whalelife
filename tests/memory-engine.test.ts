@@ -393,7 +393,7 @@ test("chat and memory usage remain separate and missing usage is explicitly unkn
 test("daily consolidation reservations persist across restart, cannot overspend concurrently, and reset by UTC day", async (t) => {
   const { engine, memory } = await fixture(t);
   const original = (await engine.state("one")).settings;
-  assert.equal(original.daily_memory_tokens, 20000);
+  assert.equal(original.daily_memory_tokens, 500000);
   for (const daily_memory_tokens of [-1, 10000001, 1.5]) {
     await assert.rejects(
       engine.settings("one", { ...original, daily_memory_tokens }, []),

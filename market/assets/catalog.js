@@ -7,12 +7,12 @@ window.WHALELIFE_CATALOG = {
   "official": [
     {
       "id": "qq",
-      "version": "0.28.0",
+      "version": "0.29.0",
       "name": "QQ",
       "author": "iinukami 和贡献者",
-      "description": "在 QQ 私聊里延续 WhaleLife 的对话，和白名单好友收发消息。",
+      "description": "与白名单好友收发 QQ 私聊。Windows x64 支持桌面接入，Linux x64 和 ARM64 需自备 OneBot v11 正向 WebSocket 服务。",
       "repository": "https://github.com/iinukami/whalelife-plugin-qq",
-      "installation": "https://github.com/iinukami/whalelife-plugin-qq/blob/main/README.md#新安装与-napcat-离线组件",
+      "installation": "https://github.com/iinukami/whalelife-plugin-qq/blob/main/README.md",
       "feedback": "https://github.com/iinukami/whalelife-plugin-qq/issues",
       "dependencies": []
     },

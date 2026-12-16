@@ -1,0 +1,287 @@
+/*! Copyright (c) 2026 iinukami and contributors.
+ * SPDX-License-Identifier: AGPL-3.0-only
+ * Additional terms under AGPLv3 Section 7: see LICENSE-ADDITIONAL.
+ */
+import { test, type TestContext } from "node:test";
+import assert from "node:assert/strict";
+import { writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { Memory } from "../core/memory.ts";
+import { MemoryEngine, estimateTokens } from "../core/memory-engine.ts";
+import { ModelImageInputUnsupportedError } from "../core/model-http.ts";
+import { Sessions } from "../core/session.ts";
+import { promptText } from "../core/tool-content.ts";
+import { temporaryDirectory } from "./temporary-directory.ts";
+
+const id = "one", reserve = 1024;
+const picture = () => ({ type: "image" as const, mimeType: "image/png" as const,
+  data: Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]) });
+async function fixture(t: TestContext, occupied: number, count = 20, size = 1600) {
+  const root = await temporaryDirectory("whale-context-calibration-");
+  const logger: any = { info() {}, warn() {}, error() {} };
+  const config = {
+    providers: [{ id: "fixture", protocol: "openai-compatible", base_url: "https://unused.invalid/v1" }],
+    models: [{ id: "chat", provider: "fixture", name: "Chat", type: "chat", model: "model-a",
+      enabled: true, context_window: 1_000_000, parameters: { max_tokens: reserve } }],
+    model_bindings: { chat: "chat" },
+    personas: { a: { name: "甲", file: "persona.md", model: "chat" }, b: { name: "乙", file: "persona.md", model: "chat" } },
+    channels: { web: { persona: "a", permission: "off" } },
+    memory: { diary_enabled: true, compression_trigger_percent: 80, compression_target_percent: 50 },
+  };
+  const mock = { ratio: 0.45 as number | undefined, lookup: false, rejectImage: false };
+  const chat: { estimated: number; measured?: number; toolResult: boolean; image: boolean }[] = [];
+  const diary: { sources: string[]; input: number; output: number }[] = [];
+  const tools = {
+    list: () => [{ type: "function", function: { name: "lookup", parameters: { type: "object" } } }],
+    entries: new Map([["lookup", { origin: { plugin: "fixture" } }]]),
+    call: async () => ({ ok: true, result: "工具资料".repeat(4000) }),
+  };
+  const llm = { chat: async (request: any) => {
+    if (request.max_tokens) {
+      const records = JSON.parse(request.messages[1].content).records;
+      const input = estimateTokens(JSON.stringify(request.messages));
+      diary.push({ sources: records.map((r: any) => r.id), input, output: request.max_tokens });
+      return { text: JSON.stringify({ diary: "我和用户讨论了合成示例，细节可核对原文。" }), toolCalls: [],
+        finish_reason: "stop", usage: { prompt_tokens: input, completion_tokens: 26 } };
+    }
+    const estimated = estimateTokens(promptText(request.messages) + JSON.stringify(request.tools));
+    const toolResult = request.messages.some((m: any) => m.role === "tool");
+    const image = request.messages.some((m: any) => Array.isArray(m.content) &&
+      m.content.some((part: any) => part.type === "image_url"));
+    if (image && mock.rejectImage) throw new ModelImageInputUnsupportedError("no vision");
+    const measured = mock.ratio === undefined ? undefined : Math.round(estimated * (toolResult ? 1.25 : mock.ratio));
+    chat.push({ estimated, measured, toolResult, image });
+    const lookup = mock.lookup && !toolResult;
+    return { text: lookup ? "" : "收到。", toolCalls: lookup ? [{ id: "lookup-1", name: "lookup", arguments: "{}" }] : [],
+      usage: measured === undefined ? undefined : { prompt_tokens: measured, completion_tokens: 15,
+        prompt_cache_hit_tokens: Math.floor(measured * 0.7) } };
+  } };
+  const open = async () => {
+    const memory = new Memory(join(root, "memory"), logger), engine = new MemoryEngine(memory);
+    const sessions = new Sessions(root, config, { logger, memory, memoryEngine: engine, tools, llm });
+    t.after(async () => { await sessions.close(); await memory.queue; });
+    await memory.init();
+    return { memory, engine, sessions, status: () => sessions.contextStatus(id),
+      ask: async (text: string) => {
+        await sessions.chat(id, text, () => {});
+        await sessions.diaries.wait(id);
+      } };
+  };
+  const app = await open();
+  await writeFile(join(root, "persona.md"), "我是合成测试伙伴。");
+  await app.memory.saveSessionMeta(id, {});
+  await app.engine.settings(id, { ...(await app.engine.state(id)).settings, recall_tokens: 0, daily_memory_tokens: 500_000 }, []);
+  for (let i = 0; i < count; i++) await app.memory.appendEvent({ session: id, type: "message",
+    role: i % 2 ? "assistant" : "user", text: "合成对话 " + i + "。" + "鲸".repeat(size),
+    ts: new Date(Date.now() - 86_400_000 + i * 1000).toISOString() });
+  const baseline = (await app.status()).context_estimate.total_tokens;
+  config.models[0].context_window = Math.ceil(baseline / occupied);
+  return { ...app, config, mock, chat, diary, open };
+}
+
+function near(actual: number, expected: number, tolerance = 500) {
+  assert.ok(Math.abs(actual - expected) <= tolerance, `expected ${expected} ± ${tolerance}, got ${actual}`);
+}
+
+test("a normal measured first prompt prevents a false diary charge and survives restart", async t => {
+  const f = await fixture(t, 0.84);
+  const before = (await f.status()).context_estimate;
+  assert.ok(before.percent! >= 80 && before.percent! < 90);
+  assert.notEqual(before.calibrated, true);
+  await f.ask("第一轮");
+  assert.equal(f.diary.length, 0);
+  const first = await f.status(), measured = f.chat[0].measured!;
+  assert.equal(first.context_estimate.calibrated, true);
+  assert.equal(first.usage.input_tokens, measured);
+  near(first.context_estimate.input_tokens, measured);
+  assert.equal(first.context_estimate.total_tokens, first.context_estimate.input_tokens + reserve);
+  assert.ok(first.context_estimate.percent! < 45);
+  assert.equal(first.diary.budget_used, 0);
+  await f.sessions.close();
+  const reopened = await f.open();
+  assert.deepEqual(await reopened.engine.recoverSummaries(), []);
+  const restarted = (await reopened.status()).context_estimate;
+  assert.equal(restarted.calibrated, true);
+  near(restarted.input_tokens, first.context_estimate.input_tokens, 40);
+  const extra = "新增消息".repeat(300);
+  await reopened.memory.appendEvent({ session: id, type: "message", role: "user", text: extra });
+  const added = (await reopened.status()).context_estimate;
+  assert.equal(added.calibrated, true);
+  near(added.input_tokens - restarted.input_tokens, estimateTokens(extra), 200);
+  await reopened.ask("继续");
+  assert.equal(f.chat.length, 2);
+  assert.equal(f.diary.length, 0);
+  near((await reopened.status()).context_estimate.input_tokens, f.chat[1].measured!);
+  assert.equal((await reopened.engine.state(id)).usage.memory.requests, 0);
+});
+
+test("tool continuation usage stays visible but only the ordinary first prompt calibrates history", async t => {
+  const f = await fixture(t, 0.3);
+  f.config.channels.web.permission = "full";
+  f.mock.lookup = true;
+  await f.ask("请查询合成资料");
+  assert.deepEqual(f.chat.map(c => c.toolResult), [false, true]);
+  const [first, last] = f.chat;
+  assert.ok(last.measured! > first.measured! * 3);
+  const status = await f.status();
+  assert.equal(status.context_estimate.calibrated, true);
+  near(status.context_estimate.input_tokens, first.measured!);
+  assert.equal(status.usage.input_tokens, last.measured);
+  assert.equal(status.consumption.chat.input_tokens, first.measured! + last.measured!);
+  assert.equal(f.diary.length, 0);
+});
+
+test("permission, model and persona changes invalidate an otherwise reusable measurement", async t => {
+  const f = await fixture(t, 0.3);
+  await f.ask("测试复用范围");
+  const check = async (expected: boolean) => {
+    const estimate = (await f.status()).context_estimate;
+    assert.equal(estimate.calibrated === true, expected);
+    near(estimate.input_tokens, expected ? f.chat[0].measured! : f.chat[0].estimated);
+  };
+  await check(true);
+  f.config.channels.web.permission = "full";
+  await check(false);
+  f.config.channels.web.permission = "off";
+  f.config.models[0].model = "model-b";
+  await check(false);
+  f.config.models[0].model = "model-a";
+  f.config.channels.web.persona = "b";
+  await check(false);
+  assert.equal(f.chat.length, 1);
+  assert.equal(f.diary.length, 0);
+});
+
+test("an edited history prefix invalidates the measurement even when the row count and length match", async t => {
+  const f = await fixture(t, 0.4);
+  await f.ask("记录校准基准");
+  const before = await f.status();
+  assert.equal(before.context_estimate.calibrated, true);
+  // Simulate an offline correction inside the isolated fixture; keep every ID and timestamp.
+  const records = await f.memory.readSession(id);
+  const paths = await f.memory.episodePaths(id);
+  assert.equal(paths.length, 1);
+  records[0].text = records[0].text.replace("合成", "修订");
+  await writeFile(paths[0], records.map(row => JSON.stringify(row)).join("\n") + "\n");
+  const corrected = await f.status();
+  assert.notEqual(corrected.context_estimate.calibrated, true);
+  assert.ok(corrected.context_estimate.input_tokens > before.context_estimate.input_tokens * 2);
+  await f.ask("继续交流");
+  assert.equal((await f.status()).context_estimate.calibrated, true);
+  assert.equal(f.diary.length, 0);
+});
+
+test("missing or implausible latest usage falls back to the local estimate without reviving an older sample", async t => {
+  const f = await fixture(t, 0.2);
+  for (const ratio of [undefined, 0, 0.15, 3.1]) {
+    f.mock.ratio = 0.45;
+    await f.ask("建立有效样本");
+    assert.equal((await f.status()).context_estimate.calibrated, true);
+    f.mock.ratio = ratio;
+    await f.ask("后一笔用量缺失或异常");
+    const status = await f.status();
+    assert.notEqual(status.context_estimate.calibrated, true);
+    near(status.context_estimate.input_tokens, f.chat.at(-1)!.estimated);
+    if (ratio === undefined) assert.equal(status.usage, null);
+  }
+  assert.equal(f.diary.length, 0);
+});
+
+test("a new reply without usage also resets the diary trigger to the local estimate", async t => {
+  const f = await fixture(t, 0.84);
+  await f.ask("第一轮有用量");
+  assert.equal(f.diary.length, 0);
+  f.mock.ratio = undefined;
+  await f.ask("第二轮没有用量");
+  const status = await f.status();
+  assert.equal(status.usage, null);
+  assert.notEqual(status.context_estimate.calibrated, true);
+  assert.ok(f.diary.length > 0, "the preceding low measurement cannot suppress the fallback trigger");
+  assert.ok(status.context_estimate.percent! <= 50);
+});
+
+test("one-off image usage cannot replace a safe text measurement or trigger a paid diary", async t => {
+  const f = await fixture(t, 0.84);
+  await f.ask("普通文本");
+  const before = (await f.status()).context_estimate;
+  assert.equal(before.calibrated, true);
+  f.mock.ratio = 1.05;
+  await f.sessions.chat(id, "本轮附图", () => {}, undefined, undefined, undefined, false,
+    undefined, undefined, undefined, undefined, [picture()]);
+  await f.sessions.diaries.wait(id);
+  const after = await f.status();
+  assert.deepEqual(f.chat.map(c => c.image), [false, true]);
+  assert.ok(f.chat[1].measured! + reserve >= f.config.models[0].context_window * 0.8);
+  assert.equal(after.usage.input_tokens, f.chat[1].measured);
+  assert.equal(after.context_estimate.calibrated, true);
+  near(after.context_estimate.input_tokens, before.input_tokens);
+  assert.equal(f.diary.length, 0);
+  f.mock.ratio = 0.45;
+  await f.ask("继续普通交流");
+  assert.equal(f.chat[2].image, false);
+  assert.equal(f.diary.length, 0);
+});
+
+test("an image rejected on the first request stays temporary after the channel supplies a description", async t => {
+  const f = await fixture(t, 0.84);
+  await f.ask("普通文本");
+  f.mock.rejectImage = true;
+  f.mock.ratio = 1.05;
+  let descriptions = 0;
+  await f.sessions.chat(id, "请看图", () => {}, undefined, undefined, {
+    channel: "fixture", account: "bot", peer: id, persona: "a", permission: "off",
+    messageId: "picture", images: [picture()],
+    async describeImages() { descriptions++; return "合成图片描述"; },
+  });
+  await f.sessions.diaries.wait(id);
+  assert.equal(descriptions, 1);
+  assert.equal(f.diary.length, 0);
+  const status = await f.status();
+  assert.equal(status.context_estimate.calibrated, true);
+  near(status.context_estimate.input_tokens, f.chat[0].measured!);
+});
+
+test("a valid calibration admits a plain text request whose raw local estimate exceeds the window", async t => {
+  const f = await fixture(t, 0.84);
+  await f.ask("先取得历史的实测用量");
+  const limit = f.config.models[0].context_window;
+  const added = "新增".repeat(5200), delta = estimateTokens(added);
+  const prior = f.chat[0];
+  assert.ok(prior.estimated + delta + reserve > limit);
+  assert.ok(prior.measured! + delta + reserve < limit * 0.8);
+  // New material costs its full local estimate. Only the old history gets the discount.
+  f.mock.ratio = (prior.measured! + delta) / (prior.estimated + delta);
+  await f.ask(added);
+  assert.equal(f.chat.length, 2);
+  assert.ok(f.chat[1].estimated + reserve > limit);
+  assert.ok(f.chat[1].measured! + reserve < limit * 0.8);
+  const status = await f.status();
+  assert.equal(status.context_estimate.calibrated, true);
+  near(status.context_estimate.input_tokens, f.chat[1].measured!);
+  assert.equal(f.diary.length, 0);
+});
+
+for (const [occupied, ratio] of [[0.92, 0.91], [0.68, 1.25]]) {
+  test(`a measured trigger at local occupancy ${occupied} and ratio ${ratio} reaches the target in disjoint batches`, async t => {
+    const f = await fixture(t, occupied, 48, 2600);
+    f.mock.ratio = ratio;
+    const original = await f.memory.readSession(id);
+    await f.ask("触发轮的输入要保留");
+    const limit = f.config.models[0].context_window;
+    assert.ok((f.chat[0].measured! + reserve) / limit >= 0.8);
+    assert.equal(f.chat.length, 1, "the actual first prompt is enough to decide the trigger");
+    const status = await f.status(), state = await f.engine.state(id);
+    assert.ok(f.diary.length >= 2, "the fallback model cannot fit this reduction into one diary");
+    assert.equal(state.diaries.length, f.diary.length);
+    assert.equal(state.diary_job, undefined);
+    assert.deepEqual(state.diary_failures, {});
+    assert.equal(status.context_estimate.calibrated, true, "surviving original history keeps its measured density");
+    assert.ok(status.context_estimate.percent! <= 50);
+    assert.equal(status.context_estimate.reserved_output_tokens, reserve);
+    const sources = f.diary.flatMap(c => c.sources);
+    assert.deepEqual(sources, original.slice(0, sources.length).map(row => row.id));
+    assert.ok(sources.length < original.length);
+    assert.ok(f.diary.every(c => c.output <= 8192 && c.input + c.output <= limit));
+    assert.equal(state.daily.reserved, f.diary.reduce((sum, c) => sum + c.input + 26, 0));
+  });
+}

@@ -58,6 +58,125 @@ test("unified context defaults automatic diaries off while keeping existing diar
   assert.match(diary, /data-diary-retry/);
 });
 
+test("automatic diary options explain batching and require explicit opt-in for a paid retry", () => {
+  const html = renderContextPanel(ui({ diary_enabled: true }));
+  assert.match(html, /name="compression_target_percent"[\s\S]*分批整理[\s\S]*一次.*目标/);
+  assert.match(html, /后台.*优先.*一篇.*分批整理.*目标比例/);
+  assert.match(html, /额度不足.*自动继续/);
+  assert.doesNotMatch(html, /一次不一定能达到目标/);
+  assert.match(html, /name="diary_retry_on_length" >[^<]*缩小范围重试一次/);
+  assert.match(html, /默认关闭。[^。]*明确报告输出截断[^。]*额度足够[^。]*额外.*token 费用/);
+  assert.match(renderContextPanel(ui({ diary_enabled: true, diary_retry_on_length: true })),
+    /name="diary_retry_on_length" checked/);
+  assert.doesNotMatch(renderContextPanel(ui({ diary_enabled: true, diary_retry_on_length: "true" })),
+    /name="diary_retry_on_length" checked/);
+  assert.match(renderContextPanel(ui({ diary_enabled: false, diary_retry_on_length: true })),
+    /data-diary-settings hidden>[\s\S]*name="diary_retry_on_length" checked/);
+});
+
+test("the daily guard is preselected on activation, and saved choices stay editable next to the switch", () => {
+  const app = ui();
+  assert.doesNotMatch(renderContextPanel(app), /id="context-diary-budget"/);
+  app.state.memoryContext.diary.budget_choice_required = true;
+  const initial = renderContextPanel(app);
+  assert.match(initial, /data-diary-settings hidden>[\s\S]*id="context-diary-budget"[^>]*required[^>]*disabled/);
+  assert.match(initial, /<option value="default" selected>默认.*50 万 token<\/option>/);
+  assert.match(initial, /<option value="limited">[^<]*限额<\/option>/);
+  assert.match(initial, /<option value="unlimited">不限额<\/option>/);
+  assert.doesNotMatch(initial, /<option value="(?:limited|unlimited)"[^>]*selected/);
+  assert.match(initial, /id="context-diary-limit"[^>]*required[^>]*min="1"[^>]*max="10000000"[^>]*disabled/);
+  assert.match(initial, /不限额.*高额费用/);
+  assert.match(initial, /1M.*30 万 token.*跨天/);
+  app.state.memoryContext.diary.daily_memory_tokens = 20000;
+  assert.match(renderContextPanel(app), /value="default" selected[\s\S]*id="context-diary-limit"[^>]*value="500000"/);
+  delete app.state.memoryContext.diary.daily_memory_tokens;
+  app.state.memoryContext.diary.budget_choice_required = false;
+  assert.doesNotMatch(renderContextPanel(app), /id="context-diary-budget"/);
+  app.state.memoryContext.policy.diary_enabled = true;
+  Object.assign(app.state.memoryContext.diary, { daily_memory_tokens: 20000 });
+  assert.match(renderContextPanel(app), /value="limited" selected[\s\S]*min="0"[^>]*value="20000">/);
+  Object.assign(app.state.memoryContext.diary, { budget_unlimited: true });
+  assert.match(renderContextPanel(app), /value="unlimited" selected[\s\S]*value="20000" disabled/);
+});
+
+test("diary status distinguishes reservations, limit, unlimited use and background progress", () => {
+  const app = ui({ diary_enabled: true });
+  const diary = app.state.memoryContext.diary;
+  Object.assign(diary, { enabled: true, progress: "running", daily_memory_tokens: 5000, budget_used: 4000, notice: "" });
+  const running = renderContextPanel(app);
+  assert.match(running, /正在后台整理日记/);
+  assert.match(running, /今日整理已用 4,000 tokens（含预留）.*每日限额 5,000 tokens.*今日整理剩余额度 1,000 tokens/);
+  diary.progress = "waiting";
+  const waiting = renderContextPanel(app);
+  assert.match(waiting, /正在等待整理额度.*自动继续/);
+  assert.doesNotMatch(waiting, /data-diary-retry|正在后台整理日记/);
+  diary.budget_used = 0;
+  assert.match(renderContextPanel(app), /每日限额不足以整理最早一段完整对话/);
+  diary.daily_memory_tokens = 0;
+  assert.match(renderContextPanel(app), /每日限额为 0，已停止整理/);
+  Object.assign(diary, { budget_used: 4000, daily_memory_tokens: 5000 });
+  Object.assign(diary, { progress: "paused", budget_unlimited: true, budget_remaining: Number.MAX_SAFE_INTEGER });
+  const paused = renderContextPanel(app);
+  assert.match(paused, /今日整理已用 4,000 tokens（含预留）.*每日整理不限额/);
+  assert.doesNotMatch(paused, /今日整理剩余额度|每日限额 5,000|9,007,199,254,740,991/);
+  assert.match(paused, /日记整理已暂停[\s\S]*data-diary-retry/);
+});
+
+for (const choice of ["default", "limited", "unlimited", "off"]) {
+  test(`first activation saves only an explicit diary budget for the viewed archive (${choice})`, async t => {
+    const app = ui(), posts: any[] = [];
+    app.state.memoryContext.diary.budget_choice_required = true;
+    const enabled: any = { checked: false }, mode: any = { value: "", disabled: true };
+    const amount = { value: "", disabled: true }, error = { textContent: "" };
+    const controls: Record<string, any> = { "#context-error": error, "button[type=submit]": { disabled: false },
+      "[data-diary-settings]": { hidden: true }, "#context-diary-budget": mode, "#context-diary-limit": amount };
+    const form: any = { querySelector: (key: string) => controls[key] ?? null };
+    app.content = { querySelector: (key: string) => ({ "#context-form": form, "#context-diary-enabled": enabled } as any)[key] ?? null };
+    app.toast = () => {};
+    t.mock.method(globalThis, "FormData", function () {
+      const values = new Map([["history_scope", "session"], ["history_enabled", "on"]]);
+      if (enabled.checked) values.set("diary_enabled", "on");
+      if (!mode.disabled) values.set("diary_budget_mode", mode.value);
+      if (!amount.disabled) values.set("diary_daily_limit", amount.value);
+      return values as any;
+    });
+    t.mock.method(globalThis, "fetch", async (path: string, init: RequestInit) => {
+      assert.equal(path, "/api/session/context");
+      posts.push(JSON.parse(init.body as string));
+      return new Response(JSON.stringify(context(posts.at(-1).context)));
+    });
+    bindContextSettings(app, async () => {});
+    const save = () => form.onsubmit({ preventDefault() {} });
+    enabled.checked = true; enabled.onchange();
+    assert.equal(mode.disabled, false);
+    assert.equal(amount.disabled, true);
+    await save();
+    assert.equal(posts.length, 0);
+    assert.match(error.textContent, /请选择.*限额/);
+    mode.value = "limited"; mode.onchange();
+    assert.equal(amount.disabled, false);
+    for (const invalid of ["", "0", "-1", "1.5", "10000001", "abc"]) {
+      amount.value = invalid;
+      await save();
+      assert.equal(posts.length, 0);
+      assert.match(error.textContent, /整数/);
+    }
+    amount.value = "10000000";
+    if (choice === "unlimited" || choice === "default") { mode.value = choice; mode.onchange(); }
+    if (choice === "off") { enabled.checked = false; enabled.onchange(); }
+    assert.equal(mode.disabled, choice === "off");
+    assert.equal(amount.disabled, choice !== "limited");
+    assert.equal(posts.length, 0);
+    await save();
+    assert.deepEqual(posts, [{ id: "two", context: { diary_enabled: choice !== "off", history_scope: "session",
+      history_enabled: true, include_facts: false, compression_trigger_percent: 80, compression_target_percent: 50 },
+      ...(choice === "off" ? {} : { diary_budget: choice === "unlimited" ? { unlimited_memory_tokens: true, initial_selection: true }
+        : { daily_memory_tokens: choice === "default" ? 500000 : 10000000, unlimited_memory_tokens: false, initial_selection: true } }),
+    }]);
+    assert.equal(app.state.session, "one");
+  });
+}
+
 test("context percentage leads with its estimate source while measured usage remains separately labeled", () => {
   const value = context(), detail = renderContextMeter(value), compact = renderContextMeter(value, true);
   assert.match(detail, /<strong>80.00% · 当前估算<\/strong>/);
@@ -76,6 +195,7 @@ test("context percentage leads with its estimate source while measured usage rem
 test("diary switch and recommended reset are local; explicit save sends the flag and percentages to the viewed archive", async t => {
   const app = ui(), error = { textContent: "" }, submit = { disabled: false };
   const trigger = { value: "90" }, target = { value: "70" }, diarySwitch = { checked: false, onchange: undefined as any };
+  const retrySwitch = { checked: false };
   const defaults = { onclick: undefined as any }, diarySettings = { hidden: true };
   const controls: Record<string, any> = { '#context-error': error, 'button[type=submit]': submit,
     '[name="compression_trigger_percent"]': trigger, '[name="compression_target_percent"]': target,
@@ -88,12 +208,13 @@ test("diary switch and recommended reset are local; explicit save sends the flag
   app.toast = (...args: any[]) => notices.push(args);
   t.mock.method(globalThis, "FormData", function () {
     const values: Record<string, string> = { ...(diarySwitch.checked ? { diary_enabled: "on" } : {}), compression_trigger_percent: trigger.value,
+      ...(retrySwitch.checked ? { diary_retry_on_length: "on" } : {}),
       compression_target_percent: target.value, history_enabled: "on", include_facts: "on", history_scope: "session" };
     return { get: (key: string) => values[key], has: (key: string) => Object.hasOwn(values, key) } as any;
   });
   t.mock.method(globalThis, "fetch", async (path: any, init: any) => {
     posts.push({ path, body: JSON.parse(init.body) });
-    return new Response(JSON.stringify(context({ diary_enabled: diarySwitch.checked })));
+    return new Response(JSON.stringify(context(posts.at(-1).body.context)));
   });
   bindContextSettings(app, async () => { reloads++; });
   diarySwitch.checked = true; diarySwitch.onchange();
@@ -131,6 +252,17 @@ test("diary switch and recommended reset are local; explicit save sends the flag
   assert.equal("memory_mode" in posts[1].body.context, false);
   assert.equal(posts[1].body.context.compression_trigger_percent, 80);
   assert.equal(posts[1].body.context.compression_target_percent, 50);
+  diarySwitch.checked = true; diarySwitch.onchange();
+  retrySwitch.checked = true;
+  assert.equal(posts.length, 2);
+  await form.onsubmit({ preventDefault() {} });
+  assert.deepEqual(posts[2], { path: "/api/session/context", body: { id: "two",
+    context: { ...posts[0].body.context, diary_retry_on_length: true } } });
+  assert.equal(app.state.memoryContext.policy.diary_retry_on_length, true);
+  retrySwitch.checked = false;
+  await form.onsubmit({ preventDefault() {} });
+  assert.deepEqual(posts[3], posts[0]);
+  assert.equal(app.state.memoryContext.policy.diary_retry_on_length, undefined);
 });
 
 test("browse selection never changes the active session and explicit diary resume is guarded by the loaded archive", async t => {

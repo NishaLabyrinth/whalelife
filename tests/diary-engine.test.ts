@@ -8,13 +8,14 @@ import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { Memory } from "../core/memory.ts";
-import { MemoryEngine, MAX_DAILY_MEMORY_TOKENS, validateMemoryState } from "../core/memory-engine.ts";
+import { MemoryEngine, MAX_DAILY_MEMORY_TOKENS, validateMemoryState, estimateTokens } from "../core/memory-engine.ts";
 import { MemoryAdmin } from "../core/memory-admin.ts";
 import { TOOL_TEXT_NOTICE } from "../core/tool-protocol-text.ts";
-import { diaryContext, diaryRequestPlan, diarySourceRevision, writeDiary, type DiaryEntry } from "../core/memory-diary.ts";
+import { DIARY_MAX_CHARS, diaryContext, diaryRequestPlan, diarySourceRevision, writeDiary, type DiaryEntry } from "../core/memory-diary.ts";
 import { collectTimes } from "../core/time.ts";
 import { nextBatch } from "../core/memory-lifecycle.ts";
 import { temporaryDirectory } from "./temporary-directory.ts";
+import { reasoningLanguageMessages } from "../core/reasoning-language.ts";
 
 async function fixture(t: TestContext, count = 6) {
   const root = await temporaryDirectory("whale-diary-engine-");
@@ -201,8 +202,7 @@ test("restarting preserves Markdown only across manual projections and clears it
 
 test("diary preflight exactly matches generation messages and reservation without mutating state or sources", async t => {
   const f = await fixture(t), rows = structuredClone(f.rows), state = await f.engine.state("one");
-  const input = { rows: f.rows, scope: "session", timezone: "Asia/Shanghai", outputTokens: 8192,
-    writtenAt: "2026-11-08T12:34:56.000Z" };
+  const input = { rows: f.rows, scope: "session", timezone: "Asia/Shanghai", outputTokens: 8192 };
   const planned = diaryRequestPlan(input);
   assert.deepEqual(diaryRequestPlan(input), planned);
   assert.deepEqual(f.rows, rows); assert.deepEqual(await f.engine.state("one"), state);
@@ -212,9 +212,9 @@ test("diary preflight exactly matches generation messages and reservation withou
   f.engine.reserveMemoryRequest = async (id, amount) => { reserved = amount; return reserve(id, amount); };
   assert.equal((await writeDiary({ ...f.options, timezone: "Asia/Shanghai" })).status, "written");
   const actualMessages = f.requests[0].messages;
-  const expected = diaryRequestPlan({ ...input, writtenAt: JSON.parse(actualMessages[1].content).written_at });
-  assert.deepEqual(actualMessages, expected.messages);
-  assert.equal(reserved, expected.reserved); assert.equal(reserved, planned.reserved);
+  assert.deepEqual(actualMessages, planned.messages);
+  assert.equal(reserved, planned.reserved);
+  assert.equal(JSON.parse(actualMessages[1].content).written_at, undefined);
 });
 
 test("diaries append original source ranges atomically, survive restart, and do not write cognitions", async t => {
@@ -235,8 +235,57 @@ test("diaries append original source ranges atomically, survive restart, and do 
   assert.match(f.requests[0].messages[0].content, /第一人称/);
   assert.match(f.requests[0].messages[0].content, /我的推测/);
   assert.match(f.requests[0].messages[0].content, /日记写作日期当作事件日期/);
-  assert.equal(JSON.parse(f.requests[0].messages[1].content).records[0].occurred_at, "2019-12-31T08:00:00.000Z");
+  const record = JSON.parse(f.requests[0].messages[1].content).records[0];
+  assert.equal(record.message_time, "2020-01-01 16:00 UTC+8");
+  assert.equal(record.occurred_at, "2019-12-31 16:00 UTC+8");
+  assert.equal(record.ts, undefined);
+  assert.equal(f.rows[0].occurred_at, "2019-12-31T08:00:00.000Z");
   assert.match(first.entry.created_at, /^2026-/); assert.match(first.entry.time_range.start!, /^2020-/);
+});
+
+test("diary paragraph dates come from the cited local message, not the event, creation date or batch position", async t => {
+  const f = await fixture(t, 0);
+  for (const [index, ts] of ["2026-10-01T05:48:55Z", "2026-10-13T17:18:59Z", "2026-10-17T20:10:50Z",
+    "2026-10-25T20:05:38Z", "2026-10-26T02:00:00Z", undefined].entries()) {
+    await f.memory.appendEvent({ session: "one", type: "message", role: index % 2 ? "assistant" : "user",
+      text: "只保留有依据的时间。".repeat(45), ts,
+      ...(index === 1 ? { occurred_at: "2026-10-04T11:00:00Z" } : {}),
+      ...(index === 4 ? { timezone: "America/New_York" } : {}) });
+  }
+  const rows = await f.memory.readSession("one");
+  const original = structuredClone(rows);
+  const texts = ["用户介绍了姐姐", "约定日期为十二月二十四日", "礼物暂放在西屋", "用户定了刊名", "按原时区", "时间缺失"];
+  f.services.llm.chat = async (request: any) => {
+    const data = JSON.parse(request.messages[1].content);
+    assert.deepEqual(data.records.map((r: any) => r.ref), [0, 1, 2, 3, 4, 5]);
+    return { text: JSON.stringify({ diary: texts.map((text, ref) => ({ ref, text })).reverse() }), toolCalls: [],
+      finish_reason: "stop", usage: { prompt_tokens: 780, completion_tokens: 150 } };
+  };
+  const result = await writeDiary({ ...f.options, rows, timezone: "Asia/Shanghai" });
+  assert.equal(result.status, "written");
+  assert.equal(result.entry!.text, ["2026-10-01", "2026-10-14", "2026-10-18", "2026-10-26", "2026-10-25", ""]
+    .map((d, i) => (d ? "【记录于 " + d + "】" : "【记录时间不详】") + texts[i]).join("\n\n"));
+  assert.deepEqual(await f.memory.readSession("one"), original);
+  assert.deepEqual(result.entry!.time_range, collectTimes(undefined, original).time_range);
+  assert.equal((await diaryContext(f.engine, "one", "session", rows)).entries[0].text, result.entry!.text);
+});
+
+for (const ref of [-1, 1.2, 2, "1", null]) test("invalid diary paragraph reference preserves coverage and never retries: " + ref, async t => {
+  const f = await fixture(t, 2);
+  let calls = 0;
+  f.services.llm.chat = async () => {
+    calls++;
+    return { text: JSON.stringify({ diary: [{ ref: 0, text: "已知日期" }, { ref, text: "错误来源" }] }),
+      toolCalls: [], finish_reason: "stop", usage: { prompt_tokens: 700, completion_tokens: 20 } };
+  };
+  const result = await writeDiary({ ...f.options, retryOnLength: true });
+  assert.equal(result.status, "failed");
+  assert.match(result.reason!, /原文编号/);
+  assert.equal(calls, 1);
+  const context = await diaryContext(f.engine, "one", "session", f.rows);
+  assert.equal(context.entries.length, 0);
+  assert.deepEqual(context.remaining, f.rows);
+  assert.equal((await f.engine.state("one")).daily.reserved, 720);
 });
 
 test("a single diary accepts more than twenty whole messages and more than two hundred characters", async t => {
@@ -400,6 +449,99 @@ test("truncated, empty, abnormal and non-saving responses do not advance source 
   });
 });
 
+const truncated = { text: '{"diary":"PARTIAL_PRIVATE_OUTPUT', finish_reason: "length",
+  usage: { prompt_tokens: 3000, completion_tokens: 1000 } };
+
+test("a length retry settles each request once, keeps the output ceiling and commits only complete earlier exchanges", async t => {
+  const f = await fixture(t, 8);
+  const original = structuredClone(f.rows), reserved: number[] = [];
+  const reserve = f.engine.reserveMemoryRequest.bind(f.engine);
+  f.engine.reserveMemoryRequest = async (id, tokens) => {
+    reserved.push(tokens);
+    return reserve(id, tokens);
+  };
+  const success = f.services.llm.chat;
+  f.services.llm.chat = async (req: any) => {
+    if (f.requests.length) return success(req);
+    f.requests.push(req);
+    return truncated;
+  };
+  const result = await writeDiary({ ...f.options, retryOnLength: true, provider: {
+    model: "deepseek-flash", reasoning_language: "zh", parameters: { max_completion_tokens: 12000 } } });
+  assert.equal(result.status, "written");
+  assert.equal(result.retried, true);
+  assert.equal(f.requests.length, 2);
+  for (const [i, req] of f.requests.entries()) {
+    assert.equal(req.max_tokens, undefined);
+    assert.equal(req.provider.parameters.max_completion_tokens, 8192);
+    assert.equal(req.provider.parameters.thinking.type, "disabled");
+    assert.equal(reserved[i], estimateTokens(JSON.stringify(reasoningLanguageMessages(req.messages, "zh"))) + 8192);
+    assert.doesNotMatch(JSON.stringify(req), /PARTIAL_PRIVATE_OUTPUT/);
+  }
+  const ids = result.entry!.source_ids;
+  assert.ok(ids.length > 0 && ids.length < original.length && ids.length % 2 === 0);
+  assert.deepEqual(ids, original.slice(0, ids.length).map(row => row.id));
+  const state = await f.engine.state("one");
+  assert.equal(state.daily.reserved, 4080);
+  assert.equal(state.usage.memory.requests, 2);
+  assert.equal(state.diaries.length, 1);
+  assert.deepEqual(state.diary_failures, {});
+  assert.deepEqual((await diaryContext(f.engine, "one", "session", original)).remaining, original.slice(ids.length));
+  assert.deepEqual(await f.memory.readSession("one"), original);
+  assert.doesNotMatch(JSON.stringify(state), /PARTIAL_PRIVATE_OUTPUT/);
+});
+
+for (const scenario of ["disabled", "indivisible", "twice", "budget", "unknown usage", "bad JSON",
+  "network", "cancelled", "source changed", "overflow", "settlement failure", "reservation race"] as const)
+  test("diary retry guard: " + scenario, async t => {
+    const f = await fixture(t, scenario === "indivisible" ? 2 : 6);
+    if (scenario === "budget" || scenario === "unknown usage")
+      await f.engine.updateMemoryBudget("one", { daily_memory_tokens: 20000 });
+    const controller = new AbortController();
+    const opts = { ...f.options, retryOnLength: scenario !== "disabled", signal: controller.signal,
+      canFreeSpace: (count: number) => scenario !== "overflow" || count === f.rows.length };
+    if (scenario === "reservation race") {
+      const reserve = f.engine.reserveMemoryRequest.bind(f.engine);
+      f.engine.reserveMemoryRequest = (id, n) => f.requests.length ? Promise.resolve(null) : reserve(id, n);
+    }
+    const settle = f.engine.settleMemoryRequest.bind(f.engine);
+    f.engine.settleMemoryRequest = async (...args) => {
+      await settle(...args);
+      if (scenario === "cancelled") controller.abort();
+      if (scenario === "source changed") await f.engine.plugin("diary-fixture", () => {}).excludeInputs("one", [f.rows[0].id]);
+      if (scenario === "settlement failure") throw Error("simulated settlement failure");
+    };
+    f.services.llm.chat = async (req: any) => {
+      f.requests.push(req);
+      if (scenario === "budget") return { ...truncated, usage: { prompt_tokens: 11000, completion_tokens: 8000 } };
+      if (scenario === "network") throw Error("simulated failure");
+      if (scenario === "unknown usage") return { ...truncated, usage: undefined };
+      if (scenario === "bad JSON") return { ...truncated, finish_reason: "stop" };
+      if (scenario === "settlement failure") return { text: '{"diary":"本次经历。"}', finish_reason: "stop", usage: truncated.usage };
+      return truncated;
+    };
+    const result = await writeDiary(opts);
+    assert.equal(result.status, "failed");
+    const count = scenario === "twice" ? 2 : 1;
+    const state = await f.engine.state("one");
+    assert.equal(f.requests.length, count);
+    assert.equal(state.usage.memory.requests, count);
+    assert.equal(state.diaries.length, 0);
+    assert.deepEqual(await f.memory.readSession("one"), f.rows);
+    if (scenario === "budget") assert.equal(state.daily.reserved, 19000);
+    if (scenario === "twice") assert.equal(state.daily.reserved, 8000);
+    if (scenario === "unknown usage" || scenario === "network") {
+      assert.equal(state.usage.memory.unknown_requests, 1);
+      assert.ok(state.daily.reserved > 8192);
+    }
+    if (scenario === "cancelled") assert.deepEqual(state.diary_failures, {});
+    else {
+      assert.ok(state.diary_failures.session);
+      assert.equal((await writeDiary(opts)).status, "paused");
+      assert.equal(f.requests.length, count);
+    }
+  });
+
 test("cancellation before send refunds reservation and creates neither request usage nor pause", async t => {
   const f = await fixture(t), controller = new AbortController(), reserve = f.engine.reserveMemoryRequest.bind(f.engine);
   f.engine.reserveMemoryRequest = async (...args) => { const ticket = await reserve(...args); controller.abort(); return ticket; };
@@ -491,10 +633,13 @@ test("insufficient budget and capacity do not send requests or auto-pause", asyn
   assert.equal(state.usage.memory.requests, 0); assert.deepEqual(state.diary_failures, {}); assert.equal(state.daily.reserved, 0);
 });
 
-test("large context diary budgets are explicitly configurable without raising the default", async t => {
+test("a large diary can reserve from the default guard and never exceed the remaining balance", async t => {
   const f = await fixture(t);
-  assert.equal((await f.engine.state("one")).settings.daily_memory_tokens, 20000);
-  assert.equal(await f.engine.reserveMemoryRequest("one", 300000), null);
+  assert.equal((await f.engine.state("one")).settings.daily_memory_tokens, 500000);
+  const initial = await f.engine.reserveMemoryRequest("one", 300000);
+  assert.ok(initial);
+  assert.equal(await f.engine.reserveMemoryRequest("one", 200001), null);
+  await f.engine.settleMemoryRequest("one", initial, undefined, { notSent: true });
   const settings = { ...(await f.engine.state("one")).settings, daily_memory_tokens: MAX_DAILY_MEMORY_TOKENS };
   await f.engine.settings("one", settings, []);
   const restarted = new MemoryEngine(f.memory);
@@ -525,7 +670,7 @@ test("optional diary state preserves old fixtures and validates new fields at re
   const saved = JSON.parse(await readFile(file, "utf8"));
   assert.equal(saved.diaries.length, 1); assert.equal(saved.summaries && Object.keys(saved.summaries).length, 0);
   for (const patch of [{ source_ids: [] }, { source_ids: ["bad:id"] }, { source_revision: "bad" },
-    { session: "../escape" }, { scope: "unknown" }, { created_at: "yesterday" }, { text: "字".repeat(32001) }]) {
+    { session: "../escape" }, { scope: "unknown" }, { created_at: "yesterday" }, { text: "字".repeat(DIARY_MAX_CHARS + 1) }]) {
     const broken = structuredClone(saved); Object.assign(broken.diaries[0], patch);
     assert.throws(() => validateMemoryState(broken));
   }

@@ -112,13 +112,19 @@ export class LLM {
           ...(opts.tools?.length ? { tools: await orderedRequestTools(opts.tools, registeredOrder) } : {}),
           ...(opts.tool_choice === "none" ? { tool_choice: "none" } : {}),
         },
-        async (response, trace) => {
+        async (response, trace, progress) => {
           if (!response.body) throw Error("模型返回空响应");
           let buffer = "",
             text = "",
             finishReason: string | undefined,
             usage: any;
           const reasoning = new ReasoningAccumulator(compatibility);
+          // Only recognized, non-blank output renews a diary request. SSE comments,
+          // role changes, usage snapshots and other metadata do not indicate progress.
+          const onReasoning = progress ? (value: string, replace?: boolean) => {
+            if (value.trim()) progress();
+            opts.onReasoning?.(value, replace);
+          } : opts.onReasoning;
           const calls: any[] = [];
           const gemini = isOfficialGemini(opts.provider);
           const decoder = new TextDecoder();
@@ -163,10 +169,11 @@ export class LLM {
             const delta = choice?.delta;
             if (opts.onProtocolDelta && delta && typeof delta === "object")
               opts.onProtocolDelta(structuredClone(delta));
-            reasoning.push(delta, opts.onReasoning);
+            reasoning.push(delta, onReasoning);
             const currentReasoning = reasoning.value();
             trace?.finish({ ...(currentReasoning === undefined ? {} : { reasoning_content: currentReasoning }) });
             if (delta?.content) {
+              if (progress && typeof delta.content === "string" && delta.content.trim()) progress();
               text += delta.content;
               trace?.finish({ text });
               opts.onChunk?.(delta.content);
@@ -215,6 +222,7 @@ export class LLM {
         opts.signal,
         this.diagnostics,
         privateImages,
+        opts.diaryTimeout,
       );
     } catch (error) {
       this.logger.error("LLM 请求失败", { error: privateImages ? "渠道图片请求失败，原始错误不记录"
