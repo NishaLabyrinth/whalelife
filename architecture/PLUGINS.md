@@ -573,6 +573,8 @@ const saved = await ctx.memory.saveDocument(sessionId, {
 
 ## 验收与边界
 
+向主干或官方插件仓库提交改动时，按[提交标题规范](RELEASING.md#提交标题)填写类型前缀和中文摘要。
+
 `tests/plugin-contract.test.ts` 将示例复制到临时plugins目录，通过真实boot验证入口、鉴权、配置保存、启停、模型/人格选择、同会话切人格、来源、token统计、记忆事件和重载代际隔离；使用模拟模型。`plugin-cancellation.test.ts` 用本机HTTP验证取消。`channel-rebinding.test.ts` 验证重绑、回执和恢复旧备份不重放。
 
 核心关闭先通知并取消会话、渠道和插件，再等待受管理任务、限时插件清理及记忆队列。插件应配合signal和effect；不配合的安装插件会被终止，不能无限阻塞关闭。测试要覆盖迟到结果、异常、重复回调、父子/依赖停止与重启后的状态。只在临时目录测试，不把演示插件或验收事实装入正式环境。
