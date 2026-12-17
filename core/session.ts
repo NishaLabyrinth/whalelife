@@ -7,6 +7,7 @@ import { conversationRows } from "./channel-history.ts";
 import { channelFailureReason } from "./channel-errors.ts";
 import { storageFailureDetails } from "./storage-errors.ts";
 import { thinkingToolHistory } from "./llm.ts";
+import { ModelHistoryReasoningError, officialDeepSeek } from "./model-http.ts";
 import { glmToolProvider } from "./glm-compat.ts";
 import { reasoningLanguageMessages } from "./reasoning-language.ts";
 import { EmptyModelResponseError } from "./model-response-error.ts";
@@ -24,7 +25,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { estimateTokens, remainingMemoryTokens, DEFAULT_DAILY_MEMORY_TOKENS, LEGACY_DAILY_MEMORY_TOKENS, MAX_DAILY_MEMORY_TOKENS } from "./memory-engine.ts";
 import type { ChannelRoute } from "./channels.ts";
 import { shortSummaryKey, shortContext, compressShort, consolidateLong, shouldDeferShortToLong } from "./memory-lifecycle.ts";
-import { attribution, historyTail, originNote, originOf, speakerOf, speakerText } from "./provenance.ts";
+import { attribution, historyTail, originNote, originOf, speakerOf, speakerText, type HistoryFormat } from "./provenance.ts";
 import { normalizeSenderProfile } from "./sender-profile.ts";
 import { SessionQueue, type QueuePolicy } from "./session-queue.ts";
 import { TRANSIENT_REPLY, type ToolTurn } from "./tool-retention.ts";
@@ -33,7 +34,7 @@ import { resolveModelContext } from "./model-context.ts";
 import { diaryContext, waitingForDiaryHistory, type DiaryContext } from "./memory-diary.ts";
 import { diaryConnection, DiaryRunner } from "./diary-runner.ts";
 import { calibrationKey, captureSample, contextCalibration, type ContextSample } from "./context-calibration.ts";
-import { contextFrame, fittingDiaryPrefix, historyEntry, recalledMaterial, sessionContextLayout } from "./context-material.ts";
+import { contextFrame, fittingDiaryPrefix, historyEntries, recalledMaterial, sessionContextLayout } from "./context-material.ts";
 import {
   contextPolicy,
   validateContext,
@@ -62,10 +63,8 @@ function stripClaudeThinkingBlocks(messages: any[]) {
 function estimatedRequestTokens(messages: ChatMessage[], tools: unknown[], language?: "zh") {
   return estimateTokens(promptText(reasoningLanguageMessages(messages, language)) + JSON.stringify(tools));
 }
-// 插件背景已由 historyEntry 转成带来源说明的独立消息。预览和实发按相同的协议角色判断。
-function quoteHistory(provider: any, tools: unknown[], legacy: boolean, entries: ReturnType<typeof historyEntry>[]) {
-  return thinkingToolHistory(provider, tools) ||
-    (!legacy && entries.some(row => !["user", "assistant"].includes(row.role)));
+function hasNonChatRole(rows: any[]) {
+  return rows.some(row => row.type !== "plugin_context" && row.role !== "user" && row.role !== "assistant");
 }
 function needsDiaryBudget(state: any, enabled?: boolean) {
   if (enabled || !state || state.settings.memory_budget_selected || state.settings.unlimited_memory_tokens) return false;
@@ -76,6 +75,14 @@ function needsDiaryBudget(state: any, enabled?: boolean) {
 }
 
 export class Sessions {
+  private readonly quotedConnections = new Set<string>();
+  private historyFormat(p: any, tools: unknown[], legacy: boolean, rows: any[]): HistoryFormat {
+    const thinking = thinkingToolHistory(p.provider, tools);
+    if (legacy) return thinking;
+    if (!officialDeepSeek(p.provider)) return thinking || hasNonChatRole(rows);
+    if (thinking && this.quotedConnections.has(diaryConnection(p.provider))) return { hybrid: p.revision, quoteAll: true };
+    return { hybrid: p.revision };
+  }
   readonly contextProviders: SessionContextProviders;
   readonly diaries: DiaryRunner;
   memoryMaintenance = false;
@@ -217,8 +224,8 @@ export class Sessions {
     const zone = route?.timezone ?? timezone(this.config.timezone);
     const toolList = (route?.permission ?? this.config.channels.web.permission ?? p.permission) === "off"
       ? [] : this.services.tools?.list?.() ?? [];
-    const entries = selected.map(historyEntry);
-    const reference = quoteHistory(p.provider, toolList, legacy, entries);
+    const reference = this.historyFormat(p, toolList, legacy, selected);
+    const entries = historyEntries(selected, reference);
     const facts = policy.include_facts ? [...new Set<string>(await this.services.memory.readFacts())].slice(-(this.config.memory.facts_max_lines ?? 100)) : [];
     const local = engine ? await engine.localFacts(id) : { text: "" };
     const query = String(history.findLast((row: any) => row.role === "user")?.text ?? "").slice(0, 16000);
@@ -234,7 +241,7 @@ export class Sessions {
       snippets: recalledMaterial(recalled.items, zone), overview, overviewSource: legacy && engine ? await engine.summaryState(id, summaryKey) : {},
       short: legacy && policy.include_summary ? short.text : "", shortSource: short.checkpoint,
       diaries: diaryApplied ? diary.entries : [] };
-    const previewRows = legacy ? historyTail(entries, policy.budget_tokens, estimateTokens, 0, zone, reference).rows : entries;
+    const previewRows = legacy ? historyTail(entries, policy.budget_tokens, estimateTokens, 0, zone, reference === true).rows : entries;
     const layout = sessionContextLayout(p.provider, legacy, policy.history_enabled);
     const preview = contextFrame(materials, previewRows, reference,
       timeContext(zone, previewAt, policy.history_enabled ? history : []), layout);
@@ -649,7 +656,7 @@ export class Sessions {
         : { entries: [], remaining: shortRows, invalid: 0, paused: undefined };
       const diaryApplied = !isolated && !legacy && policy.history_enabled;
       const diaryEnabled = !isolated && !task && !!policy.diary_enabled && policy.history_enabled;
-      let recent = (diaryApplied ? diary.remaining : short.remaining).map(historyEntry);
+      const selected = diaryApplied ? diary.remaining : short.remaining;
       const budget = cfg.budget_tokens ?? 6000;
       // Pin registrations for this execution; reload must never substitute another handler.
       const toolScope = isolated ? tools.openIsolatedContext(id, isolated.tools!.filter(name => !task?.excludeTools.includes(name)))
@@ -660,9 +667,10 @@ export class Sessions {
       }
       const allowed: Map<string, any> | undefined = toolScope?.entries;
       const toolList = session.permission === "off" ? [] : tools.list().filter((item: any) => !allowed || allowed.has(item.function.name));
-      let historyReference = quoteHistory(p.provider, toolList, legacy, recent);
+      let historyReference = this.historyFormat(p, toolList, legacy, selected);
+      let recent = historyEntries(selected, historyReference);
       // A time window can contain many messages. Count once and slice once, not N full serializations.
-      const tail = (rows: any[], capacity: number, keep = 0) => historyTail(rows, capacity, estimateTokens, keep, zone, historyReference);
+      const tail = (rows: any[], capacity: number, keep = 0) => historyTail(rows, capacity, estimateTokens, keep, zone, historyReference === true);
       const provisional = legacy ? tail(recent, budget).rows : recent;
       const memoryState = engine && !isolated ? await engine.state(id) : undefined;
       const recalled = engine && !isolated ? await engine.search(id, text, {
@@ -713,7 +721,7 @@ export class Sessions {
           (compressed ? originNote(short.checkpoint) + summaryTime(short.checkpoint, zone) : "") + facts.join("\n") + JSON.stringify(snippets)),
         requestBudget - requestTokens(assembled([], compressed)),
       );
-      let recentTokens = tail(recent, Infinity).tokens;
+      let recentTokens = legacy ? tail(recent, Infinity).tokens : 0;
       const overBudget = () => recentTokens > capacity();
       let shortAttempted = false;
       // Short-term classification never changes because its prompt representation is compressed.
@@ -727,10 +735,11 @@ export class Sessions {
           rows: shortRows, overflow, checkpoint: short.checkpoint });
         short = await shortContext(engine, id, shortKey, shortRows);
         shortSummary = short.text;
-        recent = short.remaining.map(historyEntry);
+        recent = historyEntries(short.remaining, historyReference);
         recentTokens = tail(recent, Infinity).tokens;
       }
       let memoryNotice: string | undefined;
+      let initialRound = 0;
       let afterReply: ((sample: ContextSample | undefined, reuseEstimate: boolean) => void) | undefined;
       if (!legacy && diaryEnabled && engine) {
         const localInput = estimatedRequestTokens(assembled(), toolList, p.provider.reasoning_language);
@@ -754,7 +763,10 @@ export class Sessions {
             // Otherwise wait for the ordinary first model call before incurring a diary charge.
             if (inputTokens > requestBudget) start();
             else afterReply = (sample, reuseEstimate) => {
-              const observed = sample?.input ?? (reuseEstimate ? inputTokens : localInput);
+              // A rejected protocol layout cannot supply a measurement for its replacement.
+              const observed = sample?.input ?? (initialRound > 0
+                ? (reuseEstimate ? requestTokens(assembled()) : estimatedRequestTokens(assembled(), toolList, p.provider.reasoning_language))
+                : (reuseEstimate ? inputTokens : localInput));
               if (observed + reserve >= threshold) start();
             };
           }
@@ -768,8 +780,8 @@ export class Sessions {
             } finally { clearTimeout(timer); }
             signal.throwIfAborted();
             diary = await diaryContext(engine, id, scope, shortRows);
-            recent = diary.remaining.map(historyEntry);
-            historyReference = quoteHistory(p.provider, toolList, legacy, recent);
+            historyReference = this.historyFormat(p, toolList, legacy, diary.remaining);
+            recent = historyEntries(diary.remaining, historyReference);
             sampleKey = currentSampleKey();
             calibration = readCalibration();
             memoryNotice ??= diary.paused?.reason ?? (this.diaries.busy(id) ? "后台正在整理日记，请稍后继续。" :
@@ -790,6 +802,7 @@ export class Sessions {
       if ((!legacy || task) && requestTokens(assembled()) > requestBudget)
         throw Error((memoryNotice ? memoryNotice + " " : "") + "当前上下文已达到模型容量，原文已保留。请在使用配置中选择新会话、调整模型容量或启用日记压缩；不会自动删减历史或切换会话。");
       const frame = assemble();
+      const requireReasoning = thinkingToolHistory(p.provider, toolList) || historyReference === true;
       const messages: any[] = frame.messages;
       // The history/diary decision is final. A provider cannot displace history,
       // move clock anchors or add anything to a preview or technical task.
@@ -868,6 +881,7 @@ export class Sessions {
         }
       };
       // Completion is the model's decision; cancellation, permissions and context capacity still apply.
+      let receivedResponse = false;
       for (let round = 0; ; round++) {
         turn.round = round + 1;
         const activeTools = toolsAfterWriteRejection ?? toolList;
@@ -905,7 +919,7 @@ export class Sessions {
         const showReasoning = !transient && !turn.transient && !isolated && !channelPictures.length;
         // Mark image requests before sending. A provider may reject the first
         // attempt and continue with a temporary caption instead of a reply.
-        if (round === 0 && sampleKey && !transient)
+        if (round === initialRound && sampleKey && !transient)
           temporaryPrompt = !!reference || !!channelPictures.length || messages.at(-1)?.content !== currentText;
         let reply;
         try {
@@ -919,9 +933,22 @@ export class Sessions {
             ...(channelPictures.length && { privateChannelImages: true }),
             ...((task || reference) && { privateTaskData: true }),
           }, this.services.toolOrder);
+          receivedResponse = true;
           frame.markSent(requestTime);
         } catch (error) {
           requestSignal.throwIfAborted();
+          // Never replay a tool, an interrupted stream or a request of uncertain outcome.
+          const fallback = !receivedResponse && initialRound === 0 && requireReasoning && error instanceof ModelHistoryReasoningError &&
+            frame.quoteRejectedHistory();
+          if (fallback) {
+            this.quotedConnections.add(diaryConnection(p.provider));
+            initialRound = round + 1;
+            historyReference = fallback;
+            sampleKey = currentSampleKey();
+            calibration = readCalibration();
+            logger.warn("DeepSeek 拒绝缺少历史思考字段的请求，本连接改用引用历史", { model: p.provider.model });
+            continue;
+          }
           // Retry only this rejected model request. Earlier tool calls and their results stay in the frame.
           if (!describePictures && channelPictures.length && !mediaImages && route?.describeImages && isUnsupportedChannelImage(error)) {
             describePictures = true;
@@ -954,10 +981,10 @@ export class Sessions {
         measured = requestUsage(reply.usage, p.provider, limit.tokens);
         // Later calls can include ephemeral tool output and reasoning. The public
         // usage counter still reports the final call, independently of calibration.
-        if (round === 0 && sampleKey && !temporaryPrompt) {
+        if (round === initialRound && sampleKey && !temporaryPrompt) {
           missingInputUsage = reply.usage?.prompt_tokens == null;
           if (!missingInputUsage) sample = captureSample(sampleKey, shortRows, userRow, diary,
-            estimatedRequestTokens(messages, activeTools, p.provider.reasoning_language), reply.usage.prompt_tokens);
+            estimatedRequestTokens(messages, activeTools, p.provider.reasoning_language), reply.usage.prompt_tokens, historyReference);
         }
         if (contextScope && measured) measured.context_scope = contextScope;
         if (engine) await engine.usage(id, "chat", reply.usage);
@@ -986,7 +1013,7 @@ export class Sessions {
           break;
         }
         // Quoted history does not make Google's function-call signature or native Claude a reasoning_content field.
-        if (historyReference && layout !== "gemini" && layout !== "claude" && typeof reply.reasoning_content !== "string")
+        if (requireReasoning && layout !== "gemini" && layout !== "claude" && typeof reply.reasoning_content !== "string")
           throw Error("思考模式工具响应缺少 reasoning_content，未执行本次工具调用");
         messages.push({
           role: "assistant",

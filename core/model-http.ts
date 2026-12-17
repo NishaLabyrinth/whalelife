@@ -132,6 +132,18 @@ export class ModelRequestError extends Error {
 }
 
 export class ModelImageInputUnsupportedError extends ModelRequestError {}
+export class ModelHistoryReasoningError extends ModelRequestError {}
+
+// A model name or an opt-in stable layout on a gateway is not proof of origin.
+export function officialDeepSeek(provider: ModelTransport & { protocol?: string; model?: string }) {
+  if ((provider.protocol ?? "openai-compatible") !== "openai-compatible" ||
+      !/^deepseek-/.test(provider.model ?? "")) return false;
+  try {
+    const url = new URL(provider.base_url);
+    return url.origin === "https://api.deepseek.com" && !url.username && !url.password &&
+      !url.search && !url.hash && /^\/(?:v1\/?|beta\/?)?$/.test(url.pathname);
+  } catch { return false; }
+}
 
 export class DiaryTimeoutError extends ModelRequestError {
   readonly phase: DiaryTimeoutPhase;
@@ -148,8 +160,9 @@ export class DiaryTimeoutError extends ModelRequestError {
   }
 }
 
-/** Classify only explicit input-modality errors. A generic "unsupported" cannot justify a second paid call. */
-export function upstreamModelError(status: number | undefined, body: any, secret?: string, headerId?: string | null): Error {
+/** Only explicit input errors qualify for a different request. */
+export function upstreamModelError(status: number | undefined, body: any, secret?: string, headerId?: string | null,
+    deepSeek = false): Error {
   const message = modelErrorMessage(status, body, secret, headerId);
   const raw = body?.error;
   const reportedStatuses = [status, raw?.status, raw?.status_code, raw?.code, body?.status]
@@ -167,6 +180,9 @@ export function upstreamModelError(status: number | undefined, body: any, secret
     if (!otherFailure.test(code + " " + type + " " + cause) && !formatError.test(cause) &&
         (explicitCode || rejectsModality.test(cause) || onlyText.test(cause) || rejectsChinese.test(cause)))
       return new ModelImageInputUnsupportedError(message);
+    if (deepSeek && (status === 400 || status === 422) && !otherFailure.test(code + " " + type + " " + cause) &&
+        /\breasoning_content\b(?: in the thinking mode)? (?:must be passed back|is required|is missing)|\bmissing (?:field )?reasoning_content\b|缺少\s*reasoning_content|必须回传\s*reasoning_content/i.test(cause.replace(/[`'"]/g, "")))
+      return new ModelHistoryReasoningError(message);
   }
   return status === undefined ? Error(message) : new ModelRequestError(message);
 }
@@ -372,7 +388,7 @@ export async function withModelResponse<T>(
       const limit = response.status === 429 && glmRateLimitReason(provider, body);
       if (limit) throw new ModelRequestError("模型服务返回 HTTP 429：" + limit);
       throw upstreamModelError(response.status, body, provider.api_key,
-        response.headers.get("x-request-id") ?? response.headers.get("request-id"));
+        response.headers.get("x-request-id") ?? response.headers.get("request-id"), officialDeepSeek(provider));
     }
     try {
       if (!diary) return await consume(response, capture?.trace);

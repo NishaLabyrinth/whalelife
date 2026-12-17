@@ -6,7 +6,7 @@ import { personaMemory, personaRules, personaSystemPrompt } from "./persona.ts";
 import { isOfficialGemini } from "./model-config.ts";
 import { usesNativeClaude } from "./claude-native.ts";
 import { glmChatHistory, isOfficialGLM, isGLM53Flash } from "./glm-compat.ts";
-import { attribution, originNote, originOf, renderHistory, speakerOf } from "./provenance.ts";
+import { attribution, originNote, originOf, renderHistory, speakerOf, type HistoryFormat } from "./provenance.ts";
 import { messageTime, summaryTime, timeLabel, TIME_GUIDANCE } from "./time.ts";
 
 export const historyEntry = (row: any) => {
@@ -20,6 +20,32 @@ export const historyEntry = (row: any) => {
     }) : row.text,
     origin: originOf(row), speaker: speakerOf(row), ts: row.ts, timezone: row.timezone };
 };
+
+/** Classify host records before projecting plugin backgrounds to the wire's user role. */
+function dialogueKind(row: any, revision: string) {
+  if (row.type !== "message" || !["user", "assistant"].includes(row.role) ||
+      !revision || row.persona_revision !== revision || row.context_scope || row.transient ||
+      row.context_sample_excluded || !row.channel || row.origin?.channel !== row.channel ||
+      !row.account || !row.peer) return;
+  if (row.delivery_id || row.delivery_status) {
+    if (row.role === "assistant" && row.delivery_id && row.delivery_status === "sent") return "sent";
+    return;
+  }
+  if (row.channel === "web") {
+    if (row.account === "local" && row.peer === row.session && (!row.origin.plugin || row.origin.plugin === "core"))
+      return "chat";
+    return;
+  }
+  // A channel can share a session with other senders. Never infer a private
+  // conversation from nicknames, message text or the current request's route.
+  if (row.origin.plugin && typeof row.sender === "string" && row.sender.trim() &&
+      row.peer === `direct:${row.sender}`) return "chat";
+}
+
+export function historyEntries(rows: any[], format: HistoryFormat) {
+  if (typeof format !== "object") return rows.map(historyEntry);
+  return rows.map(row => ({ ...historyEntry(row), dialogue: dialogueKind(row, format.hybrid) }));
+}
 
 export function recalledMaterial(items: any[], zone: string) {
   return items.map(x => ({ id: x.id, kind: x.kind, text: x.text, source: x.source, ts: x.ts, outcome: x.outcome,
@@ -99,7 +125,7 @@ export function sessionContextLayout(provider: any, legacy: boolean, historyEnab
 }
 
 /** Keep changing turn material after immutable history; never insert inside a tool batch. */
-export function contextFrame(options: ContextMaterial, rows: any[], reference: boolean, time: string, layout: ContextLayout) {
+export function contextFrame(options: ContextMaterial, rows: any[], reference: HistoryFormat, time: string, layout: ContextLayout) {
   const plain = layout === "glm" && options.chatReceivedAt && !reference && !options.diaries?.length &&
       isGLM53Flash(options.persona.provider)
     ? glmChatHistory(rows, options.zone, options.origin, options.chatReceivedAt) : undefined;
@@ -155,7 +181,16 @@ export function contextFrame(options: ContextMaterial, rows: any[], reference: b
   };
   const markSent = (value: string) => { sentTime = value; pendingClock = undefined; };
   refreshTime(time);
-  return { messages, refreshTime, markSent, volatileStart };
+  // Replace only the rejected history, keeping the clock, attachments and any
+  // additions already accepted by this turn in their original positions.
+  const quoteRejectedHistory = () => {
+    if (typeof reference !== "object" || reference.quoteAll || layout !== "stable" || volatileStart === undefined ||
+        !history.some(row => row.role === "assistant")) return;
+    const fallback = { ...reference, quoteAll: true } as const;
+    sequence.splice(volatileStart - history.length, history.length, ...renderHistory(rows, options.zone, fallback));
+    return fallback;
+  };
+  return { messages, refreshTime, markSent, volatileStart, quoteRejectedHistory };
 }
 
 /** Select complete oldest exchanges. Never process existing diary prose as new source. */

@@ -7,6 +7,8 @@ import { MemoryEngine, estimateTokens } from "../core/memory-engine.ts";
 import { LLM } from "../core/llm.ts";
 import { RegisteredToolOrder } from "../core/tool-order.ts";
 import { Sessions } from "../core/session.ts";
+import { personaIdentity } from "../core/persona.ts";
+import { officialDeepSeek, upstreamModelError, ModelHistoryReasoningError } from "../core/model-http.ts";
 import { supportsContextPrefix } from "../core/context-material.ts";
 import { promptText } from "../core/tool-content.ts";
 import { TurnInput } from "../core/turn-input.ts";
@@ -38,10 +40,12 @@ async function fixture(t: TestContext) {
     llm: { chat: async (request: any) => { requests.push(structuredClone(request.messages)); return respond(request); } } };
   sessions = new Sessions(root, config, services);
   await memory.saveSessionMeta("one", {});
-  const seed = async (roles = ["user", "assistant"]) => {
+  const seed = async (roles = ["user", "assistant"], web = false) => {
+    const route = web ? { ...await personaIdentity(root, config, "p"), channel: "web", account: "local", peer: "one",
+      origin: { plugin: "core", channel: "web", platform: "控制台" } } : { origin: { channel: "old", platform: "历史来源" } };
     for (let i = 0; i < 40; i++) await memory.appendEvent({ session: "one", type: "message", role: roles[i % roles.length],
       text: `完整历史${i}：` + "原文不可静默删减。".repeat(20), ts: new Date(Date.parse("2026-11-01T00:00:00Z") + i * 60000).toISOString(),
-      timezone: "Asia/Shanghai", origin: { channel: "old", platform: "历史来源" } });
+      timezone: "Asia/Shanghai", ...route });
   };
   return { root, memory, engine, sessions, config, requests, tools, seed,
     respond: (value: typeof respond) => { respond = value; },
@@ -161,7 +165,7 @@ test("only the verified official endpoint enables a trailing system block", () =
 test("real adjacent chats retain the complete growing history prefix as facts, retrieval, source and time change", async t => {
   const f = await fixture(t);
   t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-11-09T00:00:00Z") });
-  await f.seed();
+  await f.seed(undefined, true);
   const oldRows = await f.memory.readSession("one");
   await f.memory.writeFacts(["共享事实甲"]); await f.engine.saveLocalFacts("one", "独立事实甲"); f.recall("检索材料甲");
   await f.sessions.chat("one", "第一轮当前输入", () => {});
@@ -215,6 +219,97 @@ test("imported tool-role history remains quoted data and grows behind the same p
   assert.equal(first.some(row => row.role === "tool"), false);
   assert.doesNotMatch(first[0].content, /完整历史0/);
   assert.equal(dynamicIndex(first), 2);
+  assert.deepEqual(second.slice(2, dynamicIndex(second)).map(m => m.role), ["user", "assistant"],
+    "an imported role stays inside its reference without swallowing the new dialogue");
+});
+
+test("only verified DeepSeek endpoints use hybrid history, even with a gateway's stable layout", async t => {
+  const f = await fixture(t);
+  await f.seed(undefined, true);
+  f.config.channels.web.permission = "full";
+  f.config.models[0].parameters.thinking.type = "enabled";
+  f.tools.list = () => [{ type: "function", function: { name: "lookup" } }];
+  const provider = f.config.providers[0];
+  const model = f.config.models[0];
+  const ask = () => f.sessions.chat("one", "继续", () => {});
+  for (const url of ["https://api.deepseek.com", "https://API.DEEPSEEK.COM:443/v1/", "https://api.deepseek.com/beta"]) {
+    provider.base_url = url;
+    await ask();
+    assert.equal(f.requests.at(-1)![2].role, "assistant");
+  }
+  provider.cache_prefix_optimized = true;
+  for (const url of ["https://proxy.example/v1", "https://api.deepseek.com.example/v1", "https://api.deepseek.com:8443",
+    "http://api.deepseek.com", "https://api.deepseek.com/proxy", "https://example.com/api.deepseek.com"]) {
+    provider.base_url = url;
+    await ask();
+    assert.ok(f.requests.at(-1)![1].content.startsWith("【历史对话引用"));
+    assert.ok(!f.requests.at(-1)!.some(m => m.role === "assistant"));
+  }
+  provider.base_url = "https://api.deepseek.com";
+  model.model = "not-deepseek";
+  await ask();
+  assert.ok(f.requests.at(-1)![1].content.startsWith("【历史对话引用"));
+  assert.equal(officialDeepSeek({ ...provider, model: "deepseek-flash", protocol: "custom" }), false);
+  for (const base_url of ["https://a:b@api.deepseek.com/", "https://api.deepseek.com/?x=1", "not a url"])
+    assert.equal(officialDeepSeek({ base_url, model: "deepseek-flash" }), false);
+});
+
+const historyError = (status = 400, message = "The reasoning_content in the thinking mode must be passed back to the API.") =>
+  upstreamModelError(status, { error: { type: "invalid_request_error", message } }, "", null, true);
+
+test("explicit historical reasoning rejection retries only the unstarted request and isolates calibration", async t => {
+  const f = await fixture(t);
+  t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-12-17T00:00:00Z") });
+  await f.seed(undefined, true);
+  f.config.channels.web.permission = "full";
+  f.config.models[0].parameters.thinking.type = "enabled";
+  f.tools.list = () => [{ type: "function", function: { name: "lookup" } }];
+  f.respond((req: any) => {
+    if (f.requests.length === 1) throw historyError();
+    const estimated = estimateTokens(promptText(req.messages) + JSON.stringify(req.tools));
+    return { ...answer(), usage: { prompt_tokens: estimated, completion_tokens: 10 } };
+  });
+  await f.sessions.chat("one", "当前输入只有一次", () => {});
+  const [first, retry] = f.requests;
+  assert.equal(f.requests.length, 2);
+  assert.equal(first[2].role, "assistant");
+  assert.equal(retry[1].role, "user");
+  assert.deepEqual(JSON.parse(retry[1].content.split("\n")[1]), first.slice(1, dynamicIndex(first)));
+  assert.deepEqual(retry.slice(2), first.slice(dynamicIndex(first)));
+  assert.equal((await f.memory.readSession("one")).filter(row => row.text === "当前输入只有一次").length, 1);
+  const before = await f.sessions.contextStatus("one");
+  await f.sessions.chat("one", "继续", () => {});
+  const next = f.requests.at(-1)!;
+  assert.ok(next[1].content.startsWith("【历史对话引用"));
+  assert.equal(before.context_estimate.input_tokens, estimateTokens(promptText(next.slice(0, -1)) + JSON.stringify(f.tools.list())));
+  f.config.models[0].model = "deepseek-v4-pro";
+  await f.sessions.chat("one", "换一个模型", () => {});
+  assert.equal(f.requests.at(-1)![2].role, "assistant");
+});
+
+test("no fallback on unrelated errors, repeated rejection or after a tool has run", async t => {
+  for (const error of [historyError(429), historyError(503), historyError(400, "Missing tool_calls ID, reasoning_content is optional"),
+    historyError(400, "authentication failed, missing reasoning_content"),
+    upstreamModelError(undefined, { error: { message: "missing reasoning_content" } }, "", null, true)])
+    assert.ok(!(error instanceof ModelHistoryReasoningError));
+  const f = await fixture(t);
+  await f.seed(undefined, true);
+  f.config.channels.web.permission = "full";
+  f.config.models[0].parameters.thinking.type = "enabled";
+  f.tools.list = () => [{ type: "function", function: { name: "lookup" } }];
+  let calls = 0;
+  f.tools.call = async () => { calls++; return { ok: true, result: "done" }; };
+  f.respond(() => {
+    if (f.requests.length === 1) return { ...answer(""), reasoning_content: "当轮字段",
+      toolCalls: [{ id: "op", name: "lookup", arguments: "{}" }] };
+    throw historyError();
+  });
+  await assert.rejects(f.sessions.chat("one", "执行一次", () => {}), /reasoning_content/);
+  assert.equal(f.requests.length, 2);
+  assert.equal(calls, 1);
+  await assert.rejects(f.sessions.chat("one", "拒绝两次", () => {}), /reasoning_content/);
+  assert.equal(f.requests.length, 4);
+  assert.equal(calls, 1);
 });
 
 test("tool continuation refreshes the rear clock without splitting a batch or losing appended user input", async t => {

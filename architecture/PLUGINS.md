@@ -323,7 +323,11 @@ const reply = await ctx.sessions.enqueueTransient({
 
 Google 官方 Gemini 的流式工具调用有时只有调用 ID，没有分片序号。主干按调用归并，并保留 Google 随该项返回的可选 `extra_content.google.thought_signature`。完整会话自动把签名随原工具调用回传。直接使用 `ctx.llm.chat()` 构造续轮的插件，应将 `reply.toolCalls[i].extra_content` 原样放回对应的 `assistant.tool_calls[i]`，不把签名写进聊天正文或记忆。
 
-思考模式工具协议：ChatReply与ChatMessage兼容新增可选reasoning_content。流式响应同时识别字符串reasoning别名，统一以reasoning_content返回；两者分别累计，标准字段优先（含显式空字符串），不重复拼接；null或非字符串不当作正文，完全缺失时仍省略。reasoning_tokens只保留为用量，不用于补造正文；结构化reasoning_details保留于原始诊断，不转换为协议思考文本。原始llm.chat调用者自行按供应商协议回传；完整sessions链路会收集流式原值，并在本轮每次工具续轮中原样携带，不作为onChunk文字、不自动存入经历或认知。本轮结束后丢弃，避免临时输入经思考数据进入未来记忆。对于DeepSeek（官方地址或deepseek模型名）以及明确thinking.type=enabled的兼容接口，启用工具时将已完成历史包装为带原角色、正文和来源的历史引用，不将缺少思考数据的旧assistant记录冒充未完成的协议续轮，默认不补造reasoning_content。历史仍受原上下文窗口与预算控制，引用转义开销和当轮思考字段均纳入请求预算。显式关闭thinking或无工具时保留普通历史消息表示。若此模式下工具响应未提供必须的字段，报出明确错误并停止该工具调用，不自动重试或关闭用户思考设置。规则依据[DeepSeek思考工具调用文档](https://api-docs.deepseek.com/guides/thinking_mode/#tool-calls)。
+思考模式工具协议：ChatReply与ChatMessage兼容新增可选reasoning_content。流式响应同时识别字符串reasoning别名，统一以reasoning_content返回；两者分别累计，标准字段优先（含显式空字符串），不重复拼接；null或非字符串不当作正文，完全缺失时仍省略。reasoning_tokens只保留为用量，不用于补造正文；结构化reasoning_details保留于原始诊断，不转换为协议思考文本。原始llm.chat调用者自行按供应商协议回传；完整sessions链路会收集流式原值，并在本轮每次工具续轮中原样携带，不作为onChunk文字、不自动存入经历或认知。本轮结束后丢弃，避免临时输入经思考数据进入未来记忆。
+
+官方 DeepSeek 的现行会话使用[混合历史](MEMORY.md#官方-deepseek-的混合历史)。只有在本轮尚未收到成功响应、请求包含原生助手历史，且官方服务通过 HTTP 400 或 422 明确拒绝缺少历史思考字段的请求时，主干才将历史改成引用，重新检查容量并重试一次。该连接和模型在当前进程后续的思考工具请求中沿用引用。超时、流中断和工具续轮不触发这种重试。
+
+其他 DeepSeek 兼容连接、明确启用思考的兼容接口以及旧摘要模式，仍按原有思考工具协议处理已完成历史。主干在工具执行前独立校验当轮的思考字段，缺少必需字段时拒绝执行，不关闭思考或自动重放。本轮思考与引用转义开销仍计入容量。协议要求见 [DeepSeek 思考工具调用文档](https://api-docs.deepseek.com/zh-cn/guides/thinking_mode/)。
 
 按模型可选配置 `reasoning_compatibility`，省略时上述默认行为不变。`response_field` 指向流式 `choices[0].delta` 内的字符串字段（支持有限安全点路径），`request_field` 指定 assistant 消息的回传字段；主干仍向插件返回统一的 `reasoning_content`。配置只在宿主本地转换协议，不作为模型请求参数发送。`models.connection()` 兼容新增同名可选属性，插件自行使用 SDK/HTTP 时自行决定是否适配；已有插件无须修改。空串、null、缺失分别处理，结构化签名或加密思考不能用文本映射替代。
 
