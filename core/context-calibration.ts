@@ -41,24 +41,32 @@ export function captureSample(key: string, history: any[], user: any, diary: Dia
 /** Reprice only the portion seen by this model. Positive deltas, tool results,
  * future replies and the output reserve never inherit a discount. */
 export function contextCalibration(key: string, rows: any[], diary: DiaryContext, zone: string, reference: boolean) {
-  const last = rows.findLast(row => row.role === "assistant" && !row.delivery_id && !row.context_scope && !row.transient);
+  // A plugin's temporary input can leave a visible reply, but its prompt never represented ordinary history.
+  const last = rows.findLast(row => row.role === "assistant" && !row.delivery_id && !row.context_scope &&
+    !row.transient && !row.context_sample_excluded);
   const sample: ContextSample | undefined = last?.context_sample;
   if (!sample || sample.version !== 1 || sample.key !== key || !usable(sample.input, sample.estimated) ||
       !Number.isSafeInteger(sample.count) || sample.count < 1 || sample.count >= rows.length ||
       typeof sample.diaries !== "string" || historyHash(rows.slice(0, sample.count)) !== sample.history) return;
   const ratio = sample.input / sample.estimated;
-  let reusable = sample.estimated;
-  if (sample.diaries !== diaryHash(diary)) {
-    // Archival replaces part of the measured prompt. Re-estimate new diary
-    // text locally, carrying the measured density only for surviving originals.
+  // Only diary planning or a change in the diary needs the cost of the
+  // surviving, measured rows. Compute it once, not for every candidate batch.
+  let measuredHistory: number | undefined;
+  const historyLimit = () => {
+    if (measuredHistory !== undefined) return measuredHistory;
     const ids = new Set(rows.slice(0, sample.count).map(row => row.id));
     const remaining = diary.remaining.filter(row => ids.has(row.id));
-    if (!remaining.length) return;
-    reusable = Math.min(reusable, estimateTokens(JSON.stringify(renderHistory(remaining.map(historyEntry), zone, reference))));
-  }
+    measuredHistory = remaining.length ? Math.min(sample.estimated,
+      estimateTokens(JSON.stringify(renderHistory(remaining.map(historyEntry), zone, reference)))) : 0;
+    return measuredHistory;
+  };
+  const reusable = sample.diaries === diaryHash(diary) ? sample.estimated : historyLimit();
+  if (!reusable) return;
+  const adjusted = (local: number, limit: number) =>
+    Math.max(1, local + Math.round(Math.min(limit, local) * (ratio - 1)));
   return {
     sample,
-    input: (local: number) => Math.max(1, local + Math.round(Math.min(reusable, local) * (ratio - 1))),
-    history: (local: number) => Math.max(1, Math.round(local * ratio)),
+    input: (local: number) => adjusted(local, reusable),
+    history: (local: number) => adjusted(local, historyLimit()),
   };
 }
