@@ -42,9 +42,22 @@ function dialogueKind(row: any, revision: string) {
       row.peer === `direct:${row.sender}`) return "chat";
 }
 
+// Receipts may contain private transport data. Project only the two channel
+// identifiers, never the raw receipt or the sender of a preceding turn.
+const routeId = (value: unknown) => typeof value === "string" && value.length <= 200 &&
+  value.trim() && !/[\u0000-\u001f]/u.test(value) ? value : null;
+function confirmedDelivery(row: any, revision: string) {
+  if (row.type !== "message" || row.role !== "assistant" || row.delivery_status !== "sent" ||
+      !routeId(row.delivery_id) || row.context_scope || row.transient || row.context_sample_excluded) return;
+  const account = routeId(row.account), peer = routeId(row.peer);
+  const kind = peer && /^direct:\s*\S/u.test(peer) ? "direct" : peer && /^group:\s*\S/u.test(peer) ? "group" : "unknown";
+  return { account, peer, kind, samePersona: !!revision && revision === row.persona_revision };
+}
+
 export function historyEntries(rows: any[], format: HistoryFormat) {
   if (typeof format !== "object") return rows.map(historyEntry);
-  return rows.map(row => ({ ...historyEntry(row), dialogue: dialogueKind(row, format.hybrid) }));
+  return rows.map(row => ({ ...historyEntry(row), dialogue: dialogueKind(row, format.hybrid),
+    delivery: confirmedDelivery(row, format.hybrid) }));
 }
 
 export function recalledMaterial(items: any[], zone: string) {

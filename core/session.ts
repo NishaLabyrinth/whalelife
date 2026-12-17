@@ -66,6 +66,31 @@ function estimatedRequestTokens(messages: ChatMessage[], tools: unknown[], langu
 function hasNonChatRole(rows: any[]) {
   return rows.some(row => row.type !== "plugin_context" && row.role !== "user" && row.role !== "assistant");
 }
+
+/** Preview, real requests and the diary planner must select the same sample. */
+function sessionCalibration(p: any, scope: string, zone: string, layout: string, format: HistoryFormat,
+    tools: any[], rows: any[], diary: DiaryContext) {
+  const keyFor = (value: HistoryFormat) => calibrationKey(p.provider, p.revision, scope, zone, layout, value, tools);
+  const sampleKey = keyFor(format);
+  const previousFormat = typeof format === "object" ? (key: string, prefix: any[]) => {
+    // Only the format may differ. Recreate the old decision, keeping the
+    // provider, model, tools, persona, scope, timezone and layout in the key.
+    const thinking = thinkingToolHistory(p.provider, tools);
+    if (thinking || hasNonChatRole(prefix)) {
+      if (key === keyFor(true)) return true;
+    }
+    if (!thinking) {
+      // The old layout was chosen after removing rows already covered by diaries.
+      if (key !== keyFor(false)) return;
+      const covered = new Set(diary.entries.flatMap(entry => entry.source_ids));
+      if (!hasNonChatRole(prefix.filter(row => !covered.has(row.id)))) return false;
+      return;
+    }
+    const alternate: HistoryFormat = format.quoteAll ? { hybrid: format.hybrid } : { ...format, quoteAll: true };
+    if (key === keyFor(alternate)) return alternate;
+  } : undefined;
+  return { sampleKey, calibration: contextCalibration(sampleKey, rows, diary, zone, format, previousFormat) };
+}
 function needsDiaryBudget(state: any, enabled?: boolean) {
   if (enabled || !state || state.settings.memory_budget_selected || state.settings.unlimited_memory_tokens) return false;
   // Legacy summaries retain their old allowance until the user enables diaries.
@@ -245,9 +270,8 @@ export class Sessions {
     const layout = sessionContextLayout(p.provider, legacy, policy.history_enabled);
     const preview = contextFrame(materials, previewRows, reference,
       timeContext(zone, previewAt, policy.history_enabled ? history : []), layout);
-    const calibration = !legacy && policy.history_enabled ? contextCalibration(
-      calibrationKey(p.provider, p.revision, scope, zone, layout, reference, toolList),
-      window.short, diary, zone, reference) : undefined;
+    const calibration = !legacy && policy.history_enabled ? sessionCalibration(
+      p, scope, zone, layout, reference, toolList, window.short, diary).calibration : undefined;
     const localInput = estimatedRequestTokens(preview.messages, toolList, p.provider.reasoning_language);
     const estimatedInput = calibration?.input(localInput) ?? localInput;
     const reservedOutput = this.outputReserve(p.provider, legacy);
@@ -706,12 +730,10 @@ export class Sessions {
         return frame;
       };
       const assembled = (rows = recent, compressed = shortSummary) => assemble(rows, compressed).messages;
-      const currentSampleKey = () => !legacy && !task && !isolated && policy.history_enabled
-        ? calibrationKey(p.provider, p.revision, scope, zone, layout, historyReference, toolList) : undefined;
-      let sampleKey = currentSampleKey();
-      const readCalibration = () => sampleKey
-        ? contextCalibration(sampleKey, shortRows, diary, zone, historyReference) : undefined;
-      let calibration = readCalibration();
+      const readCalibration = () => !legacy && !task && !isolated && policy.history_enabled
+        ? sessionCalibration(p, scope, zone, layout, historyReference, toolList, shortRows, diary)
+        : { sampleKey: undefined, calibration: undefined };
+      let { sampleKey, calibration } = readCalibration();
       const requestTokens = (messages: ChatMessage[], tools = toolList) => {
         const raw = estimatedRequestTokens(messages, tools, p.provider.reasoning_language);
         return calibration?.input(raw) ?? raw;
@@ -743,7 +765,7 @@ export class Sessions {
       let afterReply: ((sample: ContextSample | undefined, reuseEstimate: boolean) => void) | undefined;
       if (!legacy && diaryEnabled && engine) {
         const localInput = estimatedRequestTokens(assembled(), toolList, p.provider.reasoning_language);
-        const inputTokens = calibration?.input(localInput) ?? localInput;
+        const inputTokens = calibration?.diaryInput(localInput) ?? localInput;
         const tailId = diary.remaining.at(-1)?.id;
         if (!limit.tokens) memoryNotice = "模型未提供上下文容量，请在模型服务中填写上限；本轮未自动压缩。";
         else if (diary.paused) memoryNotice = "日记整理已暂停：" + diary.paused.reason;
@@ -764,9 +786,8 @@ export class Sessions {
             if (inputTokens > requestBudget) start();
             else afterReply = (sample, reuseEstimate) => {
               // A rejected protocol layout cannot supply a measurement for its replacement.
-              const observed = sample?.input ?? (initialRound > 0
-                ? (reuseEstimate ? requestTokens(assembled()) : estimatedRequestTokens(assembled(), toolList, p.provider.reasoning_language))
-                : (reuseEstimate ? inputTokens : localInput));
+              const local = initialRound > 0 ? estimatedRequestTokens(assembled(), toolList, p.provider.reasoning_language) : localInput;
+              const observed = sample?.input ?? (reuseEstimate ? calibration?.diaryInput(local) ?? local : local);
               if (observed + reserve >= threshold) start();
             };
           }
@@ -782,8 +803,7 @@ export class Sessions {
             diary = await diaryContext(engine, id, scope, shortRows);
             historyReference = this.historyFormat(p, toolList, legacy, diary.remaining);
             recent = historyEntries(diary.remaining, historyReference);
-            sampleKey = currentSampleKey();
-            calibration = readCalibration();
+            ({ sampleKey, calibration } = readCalibration());
             memoryNotice ??= diary.paused?.reason ?? (this.diaries.busy(id) ? "后台正在整理日记，请稍后继续。" :
               "请检查日记整理进度和今日剩余额度。");
           }
@@ -944,8 +964,7 @@ export class Sessions {
             this.quotedConnections.add(diaryConnection(p.provider));
             initialRound = round + 1;
             historyReference = fallback;
-            sampleKey = currentSampleKey();
-            calibration = readCalibration();
+            ({ sampleKey, calibration } = readCalibration());
             logger.warn("DeepSeek 拒绝缺少历史思考字段的请求，本连接改用引用历史", { model: p.provider.model });
             continue;
           }
@@ -1125,8 +1144,8 @@ export class Sessions {
         }
       }
       if (!final) throw new EmptyModelResponseError(undefined);
-      // 漏报时只沿用本轮已验证的历史前缀。新内容照常估算，不能把旧输入量当作本轮用量。
-      const reuseEstimate = temporaryPrompt || missingInputUsage;
+      // 漏报或格式过渡期间未取得可信新样本时，只沿用已验证的前缀，不填补账单。
+      const reuseEstimate = temporaryPrompt || missingInputUsage || (!!calibration?.transition && !sample);
       const baseline = reuseEstimate ? calibration?.sample : sample;
       await memory.appendEvent({
         type: "message",
