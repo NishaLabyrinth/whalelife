@@ -20,7 +20,7 @@ export type ModelResponseTrace = {
 export function channelUsage(usage: any) {
   if (!usage || typeof usage !== "object") return undefined;
   const result: Record<string, unknown> = {};
-  for (const key of ["prompt_tokens", "completion_tokens", "total_tokens", "prompt_cache_hit_tokens", "prompt_cache_miss_tokens", "cost"])
+  for (const key of ["prompt_tokens", "completion_tokens", "total_tokens", "prompt_cache_hit_tokens", "prompt_cache_miss_tokens", "cache_creation_input_tokens", "cost"])
     if (Number.isFinite(usage[key]) && usage[key] >= 0) result[key] = usage[key];
   for (const key of ["cost_currency", "currency"])
     if (typeof usage[key] === "string" && /^[A-Z]{3}$/.test(usage[key])) result[key] = usage[key];
@@ -47,7 +47,7 @@ function requestCapture(diagnostics: Diagnostics | undefined, provider: ModelTra
   const context = { ...parent, execution_id: parent.execution_id ?? "model_" + randomUUID(), request_id: "request_" + randomUUID() };
   const identity = { provider: (provider as any).id, model: (provider as any).model,
     protocol: (provider as any).protocol ?? "openai-compatible",
-    purpose: parent.purpose ?? (endpoint === "/chat/completions" ? "chat" : endpoint === "/models" ? "model_list" : "model_request") };
+    purpose: parent.purpose ?? (endpoint === "/chat/completions" || endpoint === "/messages" ? "chat" : endpoint === "/models" ? "model_list" : "model_request") };
   let started = false, result: any = { phase: "preparing", transport_started: false, response_received: false };
   const emit = (kind: string, data: any) => safe(() => sink.event(kind, data, context));
   const trace: ModelResponseTrace = {

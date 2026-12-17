@@ -19,13 +19,15 @@ function requestMetrics(usage) {
   const reportedAmount = validMoney(reported?.amount) && typeof reported.currency === "string" &&
     (currencies ? currencies.includes(reported.currency) : /^[A-Z]{3}$/.test(reported.currency))
     ? `${reported.amount} ${reported.currency}` : null;
-  const money = value => value > 0 && value < 0.000001 ? "<¥0.000001" :
-    "¥" + value.toLocaleString("zh-CN", { maximumFractionDigits: 6 });
-  const amount = cost?.currency === "CNY" && cost.basis === "reference" ?
+  const symbol = cost?.currency === "USD" ? "$" : "¥";
+  const money = value => value > 0 && value < 0.000001 ? `<${symbol}0.000001` :
+    symbol + value.toLocaleString("zh-CN", { maximumFractionDigits: 6 });
+  const amount = (cost?.currency === "CNY" || cost?.currency === "USD") && cost.basis === "reference" ?
     validMoney(cost.amount) ? money(cost.amount) : validMoney(cost.min) && validMoney(cost.max) && cost.max >= cost.min ?
       `${money(cost.min)}–${money(cost.max)}` : null : null;
+  const period = cost?.period === "off_peak" ? " · 低峰时段" : cost?.period ? " · 高峰或节假日" : "";
   const costDetail = reportedAmount ? `接口回传费用：${reportedAmount}。实际扣款以服务商账单为准。` : amount
-    ? `参考费用：${amount}；参考价日期 ${cost.price_date} · ${cost.period === "off_peak" ? "低峰时段" : "高峰或节假日"}。仅作参考，不等于账单。`
+    ? `参考费用：${amount}；参考价日期 ${cost.price_date}${period}。仅作参考，不等于账单。`
     : "参考费用：价格未知，暂不估算费用。";
   const scope = "以上缓存与费用仅对应最近一次模型请求，不含同轮其他工具调用或日记整理请求。";
   const costLabel = reportedAmount ? "本次回传 " + reportedAmount : amount ? "估算" + amount : "价格未知";

@@ -4,7 +4,7 @@
  */
 import { randomBytes } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
-import { isOfficialClaude } from "./claude-compat.ts";
+import { CLAUDE_CUSTOM_CACHE_CONTROL_ERROR, claudeNativeConfigIssue, usesNativeClaude } from "./claude-native.ts";
 import { contextFrame } from "./context-material.ts";
 import type { Diagnostics } from "./diagnostics.ts";
 import { LLM } from "./llm.ts";
@@ -63,11 +63,14 @@ function requestSettings(provider: any) {
   const parameters = provider?.parameters === undefined ? {} : provider.parameters;
   let maximum: number = CACHE_TEST_PLAN.max_output_tokens;
   let reason: string | null = null;
+  const claudeIssue = claudeNativeConfigIssue(provider);
   if (!provider?.model || provider.enabled === false || (provider.type !== undefined && provider.type !== "chat") ||
       (provider.protocol ?? "openai-compatible") !== "openai-compatible")
     reason = "请选择已启用的 OpenAI 兼容对话模型。";
-  else if (isOfficialClaude(provider))
-    reason = "Claude 官方 OpenAI 兼容接口不支持提示缓存，不提供付费缓存对照测试。";
+  else if (claudeIssue === "cache_control")
+    reason = CLAUDE_CUSTOM_CACHE_CONTROL_ERROR + "，不提供付费缓存对照测试。";
+  else if (claudeIssue)
+    reason = `此模型配置了 Claude 原生接口暂未适配的参数 ${claudeIssue}，需要使用 Claude 的 OpenAI 兼容接口；该接口不支持提示缓存，不提供付费缓存对照测试。`;
   else if (!object(parameters) || parameters.max_completion_tokens !== undefined && parameters.max_tokens !== undefined)
     reason = "模型参数无效或同时配置了两种输出上限，无法保证测试的请求范围。";
   else {
@@ -100,7 +103,7 @@ export function cacheTestPlan(provider: any) {
     const low = modelUsageDetails({ prompt_tokens: input, prompt_cache_hit_tokens: input, completion_tokens: 0 }, provider, now).cost;
     const high = modelUsageDetails({ prompt_tokens: input, prompt_cache_hit_tokens: 0, completion_tokens: output }, provider, now).cost;
     if (low && high) estimated_cost = { currency: low.currency, basis: "reference", amount: null, min: low.min,
-      max: high.max, price_date: low.price_date, source: deepSeekPricing };
+      max: high.max, price_date: low.price_date, source: low.source ?? deepSeekPricing };
   }
   return { ...plan, estimated_cost };
 }
@@ -119,7 +122,7 @@ function sampleCost(raw: any, provider: any, details: ReturnType<typeof modelUsa
   if (reported) return { basis: "reported", ...reported, min: reported.amount, max: reported.amount };
   if (raw?.cost != null) return null;
   if (reference) return { basis: "reference", currency: reference.currency, amount: reference.amount,
-    min: reference.min, max: reference.max, price_date: reference.price_date, source: deepSeekPricing };
+    min: reference.min, max: reference.max, price_date: reference.price_date, source: reference.source ?? deepSeekPricing };
   const rates = isMiraRouterEndpoint(provider) && miraRates.get(provider.model);
   const input = count(raw?.prompt_tokens), output = count(raw?.completion_tokens);
   if (!rates || input === null || output === null) return null;
@@ -240,14 +243,20 @@ export async function runCacheProbe(options: {
       const query = `第${round}次演练。请只原样回复本轮合成回执码。`;
       for (const layout of round % 2 ? layouts : [...layouts].reverse()) {
         signal.throwIfAborted();
-        const { messages } = contextFrame(material, history.rows, false, time, layout);
+        const frameLayout = layout === "stable" && usesNativeClaude(target) ? "claude" : layout;
+        const { messages, volatileStart } = contextFrame(material, history.rows, false, time, frameLayout);
         messages.push({ role: "user", content: query });
         if (Buffer.byteLength(JSON.stringify(messages)) > CACHE_TEST_PLAN.max_message_bytes_per_request ||
             samples.length >= CACHE_TEST_PLAN.max_requests) return report("inconclusive", "测试已达到请求或消息大小上限。");
         const sample: Sample = { round, layout, warmup: round <= CACHE_TEST_PLAN.warmup_per_layout, completed: false,
           input_tokens: null, output_tokens: null, hit_tokens: null, miss_tokens: null, hit_percent: null, cost: null };
         samples.push(sample);
-        const run = () => llm.chat({ provider: target, messages, signal });
+        const run = () => llm.chat({
+          provider: target,
+          messages,
+          signal,
+          ...(layout === "stable" && volatileStart !== undefined ? { cacheVolatileStart: volatileStart } : {}),
+        });
         const reply = options.diagnostics?.enabled ? await options.diagnostics.run({ purpose: "cache_probe" }, run) : await run();
         const details = modelUsageDetails(reply.usage, target);
         Object.assign(sample, details.cache, { input_tokens: count(reply.usage?.prompt_tokens), output_tokens: count(reply.usage?.completion_tokens),

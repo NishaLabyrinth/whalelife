@@ -471,7 +471,7 @@ for (const [id, label, baseURL, example] of chatPresets) {
     assert.equal(draft.api_key, "");
     assert.ok(html.includes(`placeholder="${example}"`));
     assert.doesNotMatch(html, /data-(?:probe-draft|fetch-models)\s+disabled/);
-    if (id === "claude") assert.match(html, /兼容接口不支持提示缓存/);
+    if (id === "claude") assert.match(html, /Messages 接口并开启提示缓存/);
     assert.equal(requests.length, 0);
     const saves: any[] = [];
     app.saveConfig = async (next: any) => { saves.push(next); };

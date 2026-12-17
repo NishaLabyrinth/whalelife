@@ -220,7 +220,7 @@ flowchart LR
 
 主干按[智谱返回的缓存用量](https://docs.bigmodel.cn/cn/guide/capabilities/cache)读取 `usage.prompt_tokens_details.cached_tokens`。跨请求比较时，用命中 token 总数除以输入 token 总数，区分首轮与续轮。服务端复用情况、前缀长度、模型、人格、工具、权限、日记重建及历史截取都会影响结果。没有固定命中率保证。
 
-Claude 入口使用 Anthropic 的 [OpenAI 兼容接口](https://platform.claude.com/docs/en/cli-sdks-libraries/libraries/openai-sdk)，支持对话及工具调用。该接口不支持提示缓存，因此只提供本机用量检查。专属模型列表请求和服务识别集中在 [claude-compat.ts](../core/claude-compat.ts)。后续接入原生 Messages 协议时需要独立处理消息块、缓存控制、流式事件和读写缓存计量。
+Claude 入口在模型列表、测试连接、输入包含非首部 `system` 消息或配置未适配参数（如 `thinking`、`temperature`、`top_p`、`top_k`）时继续使用 Anthropic 的 [OpenAI 兼容接口](https://platform.claude.com/docs/en/cli-sdks-libraries/libraries/openai-sdk)并提前保持标准布局（不切换原生稳定前缀，也不误报已开启缓存）；在官方连接高级参数中显式配置 `cache_control`（如 1 小时 TTL）时明确拒绝并提示暂不支持，避免静默忽略。常规对话在连接官方端点、使用 `claude-*` 模型且参数全部兼容原生接口时自动改走原生 `/messages` 接口（实现见 [claude-compat.ts](../core/claude-compat.ts) 与 [claude-native.ts](../core/claude-native.ts)），采用将不变规则、日记与历史前置、将当轮参考资料放在末尾 `user` 消息中的内置布局，并在工具定义、系统提示、动态参考前历史及工具续轮结尾自动放置 5 分钟 `cache_control` 断点（旧版 `legacy` 会话保留原有单条 `system` 记忆语义，仅对工具定义打点）；同轮工具续传按服务端原始块顺序原样回传 `thinking` / `text` / `redacted_thinking` / `tool_use` 块与签名，首轮发出后时钟前进一律改为末尾追加时间更新（含走原生接口的旧版 `legacy` 会话），不改写先前的 `system` 或参考消息前缀，若因写入拒绝收窄工具列表或裁剪前缀则保留内存写入保护与工具结果、同时按协议清除已失效的旧思考块，拒绝执行被截断的不完整工具块，并区分“未报告缓存”与“明确为 0”供控制台展示。
 
 中转、本地模板及其他服务默认使用原先的单条开头 system 排列。只有用户针对该连接上的具体模型确认启用后，使用现行记忆并携带历史的聊天才会改用稳定前缀。
 
@@ -234,7 +234,7 @@ Claude 入口使用 Anthropic 的 [OpenAI 兼容接口](https://platform.claude.
 
 聊天和记忆页显示最近一次模型请求的缓存命中量、未命中量及命中率。缺失、非法或互相冲突的数字显示为未知。执行档案保留经校验的缓存计数，API 密钥和认证 token 继续脱敏。费用优先显示服务商回传的金额和币种。缺少有效金额时，有适用单价的模型显示参考估价，其余显示价格未知。这一数字只涵盖该次请求，同轮的其他工具续轮和日记请求另计。
 
-参考价格核对日为2026-11-09，仅用于官方DeepSeek Flash（含已核实别名）和V4 Pro；中转或未知模型不套用官方价格。按[官方人民币单价](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/)和服务返回用量计算，使用回复测量时点判断时段；峰段涉及中国法定节假日、未报告缓存等无法确定的情况给出费用范围，不猜精确账单。价格可能变动，跨时段请求或账户优惠等以供应商账单为准。
+参考价格核对日为2026-11-09，仅用于官方DeepSeek Flash（含已核实别名）和V4 Pro；中转或未知模型不套用官方价格。按[官方人民币单价](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/)和服务返回用量计算，使用回复测量时点判断时段；峰段涉及中国法定节假日、未报告缓存等无法确定的情况给出费用范围，不猜精确账单。价格可能变动，跨时段请求或账户优惠等以供应商账单为准。官方 Claude（原生接口）按 2026-12-14 核对的美元单价，对 `claude-opus-5-5`、`claude-sonnet-5-5`、`claude-haiku-5-5` 估算参考费用，区分普通输入、5 分钟缓存写入、缓存读取和输出；Haiku 按 100k 分档；不含 US-only 加价，以 Anthropic 账单为准。
 
 插件调用的频率、是否限额及超额处理由插件决定，不属于主干预算管理。未来插件用量上报只用于汇总展示；上文的记忆整理预算仍只管理核心自身的整理任务。
 

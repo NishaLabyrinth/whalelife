@@ -45,8 +45,18 @@ async function fixture(t: TestContext) {
     recalled: "检索标记甲",
   };
   // Exercise the provider request encoder and SSE decoder. All transport stays in this test.
-  t.mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => {
+  t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
     requests.push(JSON.parse(String(init.body)));
+    if (String(url).endsWith("/messages")) {
+      const sse = [
+        ["message_start", { type: "message_start", message: { usage: { input_tokens: 90, cache_creation_input_tokens: 0, cache_read_input_tokens: 10, output_tokens: 0 } } }],
+        ["content_block_start", { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } }],
+        ["content_block_delta", { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "收到。" } }],
+        ["message_delta", { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 3 } }],
+        ["message_stop", { type: "message_stop" }],
+      ].map(([name, data]) => `event: ${name}\ndata: ${JSON.stringify(data)}\n\n`).join("");
+      return new Response(sse);
+    }
     const result = behavior.delta();
     const deltas = Array.isArray(result) ? result : [result];
     const frames = deltas.map(delta => "data: " + JSON.stringify({ choices: [{ delta }] }));
@@ -284,7 +294,7 @@ test("official Gemini and GLM use a user-role reference; DeepSeek and other conn
     [bigmodel + "/", "GLM-5", "user"],
     [bigmodel, "other-model", "first"],
     ["https://relay.example/v1", "glm-4.7", "first"],
-    ["https://api.anthropic.com/v1", "claude-sonnet-4-6", "first"],
+    ["https://api.anthropic.com/v1", "other-model", "first"],
     ["https://api.deepseek.com/v1", "deepseek-chat", "system"],
     ["https://relay.example/v1", "gemini-test", "first"],
     ["https://generativelanguage.googleapis.com.relay.example/v1beta/openai", "gemini-test", "first"],
@@ -304,6 +314,15 @@ test("official Gemini and GLM use a user-role reference; DeepSeek and other conn
     assert.equal(refs[0].role, expected === "first" ? "system" : expected);
     assert.deepEqual(messages.at(-1), { role: "user", content: "检查布局" });
   }
+  f.config.providers[0].base_url = "https://api.anthropic.com/v1";
+  f.config.models[0].model = "claude-sonnet-4-6";
+  await f.sessions.chat("one", "检查Claude稳定布局", noop);
+  const claudeReq = f.requests.at(-1);
+  assert.ok(Array.isArray(claudeReq.system) && claudeReq.system[0]?.cache_control?.type === "ephemeral");
+  assert.equal(claudeReq.messages.at(-1).role, "user");
+  assert.ok(claudeReq.messages.at(-1).content.some((b: any) =>
+    typeof b.text === "string" && b.text.includes("【WhaleLife 本轮参考资料】") && b.text.includes("【主干时间】") && !b.text.includes("【系统】")));
+  assert.deepEqual(claudeReq.messages.at(-1).content.at(-1), { type: "text", text: "检查Claude稳定布局" });
 });
 
 test("a Gemini model behind a relay keeps its previously enabled trailing system layout", async t => {

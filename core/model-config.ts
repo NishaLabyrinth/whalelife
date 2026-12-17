@@ -17,6 +17,8 @@ import { defaultDownloadMode, normalizeDownloadSettings, type DownloadSettings }
 import type { ModelConnection } from "./model-connection.ts";
 import type { ModelPreset } from "./plugin-api.ts";
 import { modelContextMetadata } from "./model-context.ts";
+import { isOfficialClaude } from "./claude-compat.ts";
+import { CLAUDE_CUSTOM_CACHE_CONTROL_ERROR } from "./claude-native.ts";
 import { reasoningLanguageMessages } from "./reasoning-language.ts";
 import { validateReasoningCompatibility, type ReasoningCompatibility } from "./reasoning-compatibility.ts";
 
@@ -339,6 +341,17 @@ export function modelConfigurationError(
   if (provider.protocol === "dashscope" && model.type !== "embedding")
     return "DashScope 原生协议当前仅支持 Embedding；对话模型请使用 OpenAI 兼容协议";
   return null;
+}
+
+function claudeCustomCacheControlError(
+  model: Pick<ModelDefinition, "type" | "model" | "parameters">,
+  provider?: Pick<ProviderConfig, "protocol" | "base_url">,
+): string | null {
+  return model.type === "chat" &&
+    isOfficialClaude({ ...provider, model: model.model }) &&
+    Object.hasOwn(model.parameters ?? {}, "cache_control")
+    ? CLAUDE_CUSTOM_CACHE_CONTROL_ERROR
+    : null;
 }
 
 const presetFields = new Set(["id", "label", "types", "protocol", "baseUrl", "mark", "note"]);
@@ -958,6 +971,21 @@ export class ModelConfig {
           baseURL(oldProvider.base_url) === provider.base_url;
         if (!unchanged) throw new ModelConfigError(error);
       }
+      const cacheError = claudeCustomCacheControlError(model, provider);
+      if (cacheError) {
+        const old = previous.models.find((m) => m.id === model.id);
+        const oldProvider = previous.providers.find(
+          (p) => p.id === old?.provider,
+        );
+        const unchanged =
+          old &&
+          oldProvider &&
+          claudeCustomCacheControlError(old, oldProvider) &&
+          isDeepStrictEqual(modelRecord(old), modelRecord(model)) &&
+          oldProvider.protocol === provider.protocol &&
+          baseURL(oldProvider.base_url) === provider.base_url;
+        if (!unchanged) throw new ModelConfigError(cacheError);
+      }
       return model;
     });
     const validateBinding = (
@@ -1228,6 +1256,8 @@ export class ModelConfig {
       throw new ModelConfigError("兼容检测仅支持已启用的 OpenAI 兼容对话模型");
     const error = modelConfigurationError(model, provider);
     if (error) throw new ModelConfigError(error);
+    const cacheError = claudeCustomCacheControlError(model, provider);
+    if (cacheError) throw new ModelConfigError(cacheError);
     // Diagnostic requests must prove the mapping works without the empty-field fallback.
     const target = { ...provider, model: model.model, parameters: model.parameters, reasoning_language: model.reasoning_language };
     const assistant = input.assistantModelId
@@ -1254,6 +1284,11 @@ export class ModelConfig {
       : expectedDimensions(model.dimensions, model.type);
     const start = Date.now();
     const parameters = validateModelParameters(model.parameters);
+    const cacheError = claudeCustomCacheControlError(
+      { type: model.type, model: model.model, parameters },
+      provider,
+    );
+    if (cacheError) throw new ModelConfigError(cacheError);
     if (model.type === "chat") {
       const data = await this.request(provider, "/chat/completions", {
         ...parameters,

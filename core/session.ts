@@ -44,6 +44,21 @@ import {
 /** 本轮图片总量上下限：超过 soft 降 detail，超过 total 直接拒。 */
 const IMAGE_LIMITS = Object.freeze({ softBytes: 8 * 1024 * 1024, totalBytes: 16 * 1024 * 1024 });
 const FACT_WRITE_TOOLS = new Set(["remember_fact", "edit_facts"]);
+function stripClaudeThinkingBlocks(messages: any[]) {
+  for (const message of messages) {
+    if (message?.role !== "assistant") continue;
+    if (Array.isArray(message.claude_content_blocks)) {
+      const kept = message.claude_content_blocks.filter(
+        (block: any) => block?.type !== "thinking" && block?.type !== "redacted_thinking",
+      );
+      if (kept.length > 0) message.claude_content_blocks = kept;
+      else delete message.claude_content_blocks;
+    }
+    if (Object.hasOwn(message, "claude_thinking_blocks")) {
+      delete message.claude_thinking_blocks;
+    }
+  }
+}
 function estimatedRequestTokens(messages: ChatMessage[], tools: unknown[], language?: "zh") {
   return estimateTokens(promptText(reasoningLanguageMessages(messages, language)) + JSON.stringify(tools));
 }
@@ -785,6 +800,7 @@ export class Sessions {
         if (!reference) return true;
         messages.splice(messages.indexOf(reference), 1);
         reference = undefined;
+        stripClaudeThinkingBlocks(messages);
         logger.warn("模型上下文余量不足，已移除本轮插件参考资料");
         return requestTokens(messages, activeTools) > requestBudget;
       };
@@ -886,6 +902,7 @@ export class Sessions {
           reply = await llm.chat({
             provider: activeTools.length ? glmToolProvider(p.provider) : p.provider, messages, tools: activeTools,
             onChunk: channelPictures.length ? undefined : stream?.push ?? onChunk, signal: requestSignal,
+            ...(layout === "claude" && frame.volatileStart !== undefined ? { cacheVolatileStart: frame.volatileStart } : {}),
             ...(showReasoning && route?.onReasoning && {
               onReasoning: (text: string, replace?: boolean) => route.onReasoning!(text, round + 1, replace),
             }),
@@ -898,6 +915,7 @@ export class Sessions {
           // Retry only this rejected model request. Earlier tool calls and their results stay in the frame.
           if (!describePictures && channelPictures.length && !mediaImages && route?.describeImages && isUnsupportedChannelImage(error)) {
             describePictures = true;
+            stripClaudeThinkingBlocks(messages);
             await execution?.write("channel_image_fallback", { round: turn.round, messages: channelPictures.length });
             continue;
           }
@@ -955,13 +973,14 @@ export class Sessions {
             turn.finalReasoning = reply.reasoning_content;
           break;
         }
-        // Quoted history does not make Google's function-call signature a reasoning_content field.
-        if (historyReference && layout !== "gemini" && typeof reply.reasoning_content !== "string")
+        // Quoted history does not make Google's function-call signature or native Claude a reasoning_content field.
+        if (historyReference && layout !== "gemini" && layout !== "claude" && typeof reply.reasoning_content !== "string")
           throw Error("思考模式工具响应缺少 reasoning_content，未执行本次工具调用");
         messages.push({
           role: "assistant",
           content: reply.text || null,
           ...(typeof reply.reasoning_content === "string" ? { reasoning_content: reply.reasoning_content } : {}),
+          ...(reply.claude_content_blocks?.length ? { claude_content_blocks: reply.claude_content_blocks } : {}),
           tool_calls: reply.toolCalls.map((c: any) => ({
             id: c.id,
             type: "function",
@@ -1019,6 +1038,8 @@ export class Sessions {
             // Keep the original scoped tools, including any plugin's completion action.
             toolsAfterWriteRejection = toolList.filter((item: any) => !FACT_WRITE_TOOLS.has(item.function.name));
             for (const name of FACT_WRITE_TOOLS) offeredNames.delete(name);
+            // Narrowing tools invalidates earlier Claude thinking signatures bound to the old tool list.
+            stripClaudeThinkingBlocks(messages);
           }
           const media = tools.multimodal?.(result);
           const storedResult = tools.stored?.(result) ?? (turn.transient ? { ok: result.ok, result: null, transient: true } : result);

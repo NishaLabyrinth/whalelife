@@ -7,9 +7,12 @@ import type { ModelTool } from "./plugin-api.ts";
 import type { RegisteredToolOrder } from "./tool-order.ts";
 import {
   isOfficialGemini,
+  ModelConfigError,
   modelConfigurationError,
   validateModelParameters,
 } from "./model-config.ts";
+import { isOfficialClaude } from "./claude-compat.ts";
+import { CLAUDE_CUSTOM_CACHE_CONTROL_ERROR, claudeMessagesRequest, ClaudeStream } from "./claude-native.ts";
 import { withModelResponse, modelErrorMessage, upstreamModelError, channelUsage } from "./model-http.ts";
 import { channelImagesArePrivate } from "./channel-images.ts";
 import { reasoningLanguageMessages } from "./reasoning-language.ts";
@@ -92,26 +95,64 @@ export class LLM {
     if ((opts.provider.protocol ?? "openai-compatible") !== "openai-compatible")
       throw Error("此模型协议由插件调用，不能用于主干对话");
     const parameters = validateModelParameters(opts.provider.parameters);
+    if (isOfficialClaude(opts.provider) && Object.hasOwn(parameters, "cache_control")) {
+      throw new ModelConfigError(CLAUDE_CUSTOM_CACHE_CONTROL_ERROR);
+    }
     const compatibility = validateReasoningCompatibility(opts.provider.reasoning_compatibility);
     const start = Date.now();
     const privateImages = opts.privateChannelImages === true || channelImagesArePrivate();
     this.logger.info("LLM 请求", { model: opts.provider.model });
     try {
+      const encodedMessages = encodeReasoningMessages(
+        reasoningLanguageMessages(opts.messages, opts.provider.reasoning_language),
+        compatibility,
+      );
+      const shift = Array.isArray(opts.messages) && Array.isArray(encodedMessages)
+        ? encodedMessages.length - opts.messages.length
+        : 0;
+      const volatileStart = Number.isSafeInteger(opts.cacheVolatileStart)
+        ? opts.cacheVolatileStart + shift
+        : undefined;
+      const body = {
+        ...parameters,
+        ...(Number.isSafeInteger(opts.max_tokens) && opts.max_tokens > 0
+          ? { max_tokens: opts.max_tokens }
+          : {}),
+        model: opts.provider.model,
+        messages: encodedMessages,
+        stream: true,
+        stream_options: { include_usage: true },
+        ...(opts.tools?.length ? { tools: await orderedRequestTools(opts.tools, registeredOrder) } : {}),
+        ...(opts.tool_choice === "none" ? { tool_choice: "none" } : {}),
+      };
+      let endpoint = "/chat/completions", payload: any = body, native = false;
+      if (isOfficialClaude(opts.provider)) {
+        const converted = claudeMessagesRequest(body, { volatileStart });
+        if ("payload" in converted) {
+          endpoint = "/messages";
+          payload = converted.payload;
+          native = true;
+        } else {
+          this.logger.info("Claude 原生接口暂不支持此请求，改用 OpenAI 兼容接口（无提示缓存）", {
+            model: opts.provider.model,
+            reason: converted.issue,
+          });
+        }
+      }
+      if (!native && Array.isArray(payload.messages)) {
+        payload = {
+          ...payload,
+          messages: payload.messages.map((message: any) =>
+            message && typeof message === "object" &&
+                (Object.hasOwn(message, "claude_content_blocks") || Object.hasOwn(message, "claude_thinking_blocks"))
+              ? (({ claude_content_blocks: _contentBlocks, claude_thinking_blocks: _thinkingBlocks, ...rest }) => rest)(message)
+              : message),
+        };
+      }
       return await withModelResponse(
         opts.provider,
-        "/chat/completions",
-        {
-          ...parameters,
-          ...(Number.isSafeInteger(opts.max_tokens) && opts.max_tokens > 0
-            ? { max_tokens: opts.max_tokens }
-            : {}),
-          model: opts.provider.model,
-          messages: encodeReasoningMessages(reasoningLanguageMessages(opts.messages, opts.provider.reasoning_language), compatibility),
-          stream: true,
-          stream_options: { include_usage: true },
-          ...(opts.tools?.length ? { tools: await orderedRequestTools(opts.tools, registeredOrder) } : {}),
-          ...(opts.tool_choice === "none" ? { tool_choice: "none" } : {}),
-        },
+        endpoint,
+        payload,
         async (response, trace, progress) => {
           if (!response.body) throw Error("模型返回空响应");
           let buffer = "",
@@ -128,23 +169,9 @@ export class LLM {
           const calls: any[] = [];
           const gemini = isOfficialGemini(opts.provider);
           const decoder = new TextDecoder();
+          const claudeStream = native ? new ClaudeStream() : undefined;
           let done = false;
-          const consume = (line: string) => {
-            if (!line.startsWith("data:")) return;
-            const data = line.slice(5).trim();
-            if (data === "[DONE]") {
-              trace?.emit("response.chunk", { phase: "sse", raw: data });
-              done = true;
-              return;
-            }
-            if (!data) return;
-            let obj: any;
-            try {
-              obj = JSON.parse(data);
-            } catch {
-              trace?.emit("response.chunk", { phase: "sse", raw: data, parse_error: true });
-              throw Error("模型服务返回了无效的流式数据");
-            }
+          const handle = (obj: any) => {
             const observed = obj?.choices?.[0]?.delta;
             const observedReasoning = readReasoningDelta(observed, compatibility);
             trace?.emit("response.chunk", { phase: "sse", raw: obj,
@@ -194,6 +221,30 @@ export class LLM {
             }
             trace?.finish({ text, tool_calls: calls.filter(Boolean) });
           };
+          const consume = (line: string) => {
+            if (!line.startsWith("data:")) return;
+            const data = line.slice(5).trim();
+            if (!claudeStream && data === "[DONE]") {
+              trace?.emit("response.chunk", { phase: "sse", raw: data });
+              done = true;
+              return;
+            }
+            if (!data) return;
+            let obj: any;
+            try {
+              obj = JSON.parse(data);
+            } catch {
+              trace?.emit("response.chunk", { phase: "sse", raw: data, parse_error: true });
+              throw Error("模型服务返回了无效的流式数据");
+            }
+            if (claudeStream) {
+              trace?.emit("response.chunk", { phase: "sse_native", raw: obj });
+              for (const c of claudeStream.push(obj)) handle(c);
+              if (claudeStream.done) done = true;
+              return;
+            }
+            handle(obj);
+          };
           for await (const bytes of response.body) {
             buffer += decoder.decode(bytes, { stream: true });
             let pos;
@@ -213,11 +264,13 @@ export class LLM {
           });
           if (usage !== undefined) trace?.emit("request.usage", { usage, mode: "snapshot", stage: "final" });
           const protocolReasoning = reasoning.value(Boolean(opts.tools?.length && calls.some(Boolean)));
+          const assistantBlocks = claudeStream?.assistantBlocks();
           trace?.finish({ text, tool_calls: calls.filter(Boolean),
             ...(protocolReasoning === undefined ? {} : { reasoning_content: protocolReasoning }) });
           return { text, toolCalls: calls.filter(Boolean), usage,
             ...(finishReason === undefined ? {} : { finish_reason: finishReason }),
-            ...(protocolReasoning === undefined ? {} : { reasoning_content: protocolReasoning }) };
+            ...(protocolReasoning === undefined ? {} : { reasoning_content: protocolReasoning }),
+            ...(assistantBlocks?.length ? { claude_content_blocks: assistantBlocks } : {}) };
         },
         opts.signal,
         this.diagnostics,

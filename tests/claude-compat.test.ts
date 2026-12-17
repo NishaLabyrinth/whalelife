@@ -64,29 +64,34 @@ test("Claude chat preserves streaming usage, output options and tool calls on th
     frames.push("data: " + JSON.stringify({ choices: [], usage }), "data: [DONE]");
     return new Response(frames.join("\n\n"));
   });
+  const compatProvider = { ...provider, parameters: { thinking: { type: "enabled", budget_tokens: 1024 } } };
   const llm = new LLM(logger);
-  const first = await llm.chat({ provider, messages, tools });
+  const first = await llm.chat({ provider: compatProvider, messages, tools });
   assert.deepEqual(first.toolCalls, [{ id: "call_1", name: "tide", arguments: "{}" }]);
   assert.deepEqual(first.usage, usage);
-  assert.equal(modelUsageDetails(first.usage, provider).cache.hit_tokens, null);
+  assert.equal(modelUsageDetails(first.usage, compatProvider).cache.hit_tokens, null);
   assert.equal(requests[0].url, base + "/chat/completions");
   assert.equal(requests[0].headers.has("anthropic-version"), false);
-  assert.deepEqual(requests[0].body, { model: provider.model, messages, stream: true, stream_options: { include_usage: true }, tools });
+  assert.deepEqual(requests[0].body, {
+    thinking: { type: "enabled", budget_tokens: 1024 },
+    model: provider.model, messages, stream: true, stream_options: { include_usage: true }, tools,
+  });
 
   const followup = [...messages, { role: "assistant", content: "", tool_calls: [
     { id: "call_1", type: "function", function: { name: "tide", arguments: "{}" } },
   ] }, { role: "tool", tool_call_id: "call_1", content: "涨潮" }];
-  const next = await llm.chat({ provider, tools, messages: followup, max_tokens: 256 });
+  const next = await llm.chat({ provider: compatProvider, tools, messages: followup, max_tokens: 256 });
   assert.equal(next.text, "涨潮");
   assert.equal(requests[1].body.max_tokens, 256);
   assert.deepEqual(requests[1].body.messages, followup);
 });
 
-test("Claude compatibility disables paid cache tests without changing relay models", async t => {
+test("Claude compatibility disables paid cache tests when falling back to compatible API without changing relay models", async t => {
   const fetch = t.mock.method(globalThis, "fetch", async () => { throw Error("unexpected API call"); });
-  assert.ok(cacheTestPlan(provider).unavailable_reason);
+  const fallback = { ...provider, parameters: { thinking: { type: "enabled", budget_tokens: 100 } } };
+  assert.ok(cacheTestPlan(fallback).unavailable_reason);
   assert.equal(cacheTestPlan(relay).unavailable_reason, null);
-  const result = await runCacheProbe({ provider, logger });
+  const result = await runCacheProbe({ provider: fallback, logger });
   assert.equal(result.requests, 0);
   assert.equal(fetch.mock.callCount(), 0);
 });
