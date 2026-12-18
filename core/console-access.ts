@@ -40,6 +40,7 @@ export class ConsoleAccess {
   private listInterfaces: typeof interfaces;
   private listeners = new Map<string, Listener>();
   private admitted = new WeakSet<Socket>();
+  private pendingResponses = new WeakMap<Socket, number>();
   private queue: Promise<unknown> = Promise.resolve();
   private stopping = false;
   private warning = "";
@@ -68,6 +69,21 @@ export class ConsoleAccess {
     if (this.listeners.has(host)) return;
     const server = this.makeServer();
     const sockets = new Set<Socket>();
+    // server.close() only reaps sockets idle at that instant. A status poll
+    // finishing later would otherwise let the old console keep polling forever.
+    server.prependListener("request", ({ socket }, response) => {
+      if (this.stopping) response.setHeader("Connection", "close");
+      this.pendingResponses.set(socket, (this.pendingResponses.get(socket) ?? 0) + 1);
+      response.once("finish", () => {
+        // Pipelined requests may still have responses queued behind this one.
+        const remaining = this.pendingResponses.get(socket)! - 1;
+        if (remaining) this.pendingResponses.set(socket, remaining);
+        else {
+          this.pendingResponses.delete(socket);
+          if (this.stopping && !socket.writableEnded) socket.destroySoon();
+        }
+      });
+    });
     server.on("connection", socket => {
       sockets.add(socket);
       this.admitted.add(socket);
@@ -227,9 +243,12 @@ export class ConsoleAccess {
   async close(force: boolean) {
     this.stopping = true;
     await this.queue;
-    await Promise.all([...this.listeners.values()].map(({ server }) => {
+    await Promise.all([...this.listeners.values()].map(({ server, sockets }) => {
       const closed = new Promise<void>(resolve => server.close(() => resolve()));
-      if (force) server.closeAllConnections();
+      // Include partial HTTP headers and browser preconnects with no request yet.
+      for (const socket of sockets) {
+        if (force || !this.pendingResponses.has(socket)) socket.destroy();
+      }
       return closed;
     }));
   }
