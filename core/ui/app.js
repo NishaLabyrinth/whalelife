@@ -555,12 +555,7 @@ class ConsoleApp {
     for (const message of this.state.messages) {
       if (message.role === "assistant" && reasoningById.has(message.id)) message.reasoning = reasoningById.get(message.id);
     }
-    // 每一轮各自核对：哪一轮的 id 出现在历史里就清哪一轮，别的轮次不受牵连。勘 2026-12-11
-    const landed = new Set(this.state.messages
-      .filter((message) => message.role === "user" && message.external_message_id)
-      .map((message) => message.external_message_id));
-    for (const entry of [...(this.state.pendingAttachmentsBySession?.[id] || [])])
-      if (entry.clientId && landed.has(entry.clientId)) this.clearPendingAttachments(id, entry.clientId);
+    this.reconcilePendingAttachments(id, page.items);
     this.reconcileNudges(id, this.state.messages);
     this.renderPendingImages();
 
@@ -1558,16 +1553,31 @@ class ConsoleApp {
   pendingRoundKey(entry, index) {
     return entry?.clientId || "idx" + index;
   }
+  reconcilePendingAttachments(session, items) {
+    const list = this.state.pendingAttachmentsBySession?.[session];
+    if (!list?.length) return false;
+    // 老版历史可能缺少来源。显式标注的会话和渠道必须一致，只凭消息 ID 确认送达。
+    const landed = new Set(items.filter(row =>
+      row.type === "message" && row.role === "user" && row.external_message_id &&
+      (row.session == null || row.session === session) &&
+      (row.channel == null || row.channel === "web") &&
+      (row.origin?.channel == null || row.origin.channel === "web")
+    ).map(row => row.external_message_id));
+    const left = list.filter(entry => !entry.clientId || !landed.has(entry.clientId));
+    if (left.length === list.length) return false;
+    this.replacePendingAttachments(session, left);
+    return true;
+  }
   // 按轮次清；不传 key 就整会话清。勘 2026-12-11
   clearPendingAttachments(session, key) {
     const list = this.state.pendingAttachmentsBySession[session];
     if (!list) return;
-    if (key === undefined) delete this.state.pendingAttachmentsBySession[session];
-    else {
-      const left = list.filter((entry, index) => this.pendingRoundKey(entry, index) !== key);
-      if (left.length) this.state.pendingAttachmentsBySession[session] = left;
-      else delete this.state.pendingAttachmentsBySession[session];
-    }
+    this.replacePendingAttachments(session, key === undefined ? [] :
+      list.filter((entry, index) => this.pendingRoundKey(entry, index) !== key));
+  }
+  replacePendingAttachments(session, left) {
+    if (left.length) this.state.pendingAttachmentsBySession[session] = left;
+    else delete this.state.pendingAttachmentsBySession[session];
     this.savePendingAttachments();
   }
   // 把某一轮待确认的图放回待发区，放不下的留在原处。勘 2026-12-11
@@ -1980,6 +1990,7 @@ class ConsoleApp {
       };
       const rows = messageRows(page.items, page.positions);
       this.reconcileNudges(id, rows);
+      if (this.reconcilePendingAttachments(id, page.items)) this.renderPendingAttachments();
       // 只有拉到顶（start 0）才敢说「前面没有更早的了」，这时已加载的轮序就是全会话轮序。
       // 中间那几页只攒了个半截数，不能拿去显示成绝对轮号，宁可继续标「已加载」。（勘 2026-11-26 修）
       this.railPrefix = page.start === 0 ? 0 : undefined;
