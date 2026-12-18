@@ -7,10 +7,10 @@ window.WHALELIFE_CATALOG = {
   "official": [
     {
       "id": "qq",
-      "version": "0.30.0",
+      "version": "0.31.0",
       "name": "QQ",
       "author": "iinukami 和贡献者",
-      "description": "与白名单好友收发 QQ 私聊，启用「视听理解」后可识别视频。Windows x64 支持桌面接入，Linux x64 和 ARM64 需自备 OneBot v11 正向 WebSocket 服务。",
+      "description": "与白名单好友收发 QQ 私聊，视频识别跟随「视听理解」的采样设置。Windows x64 支持桌面接入，Linux x64 和 ARM64 需自备 OneBot v11 正向 WebSocket 服务。",
       "repository": "https://github.com/iinukami/whalelife-plugin-qq",
       "installation": "https://github.com/iinukami/whalelife-plugin-qq/blob/main/README.md",
       "feedback": "https://github.com/iinukami/whalelife-plugin-qq/issues",
@@ -77,10 +77,10 @@ window.WHALELIFE_CATALOG = {
     },
     {
       "id": "vision",
-      "version": "0.5.0",
+      "version": "0.6.0",
       "name": "视听理解",
       "author": "iinukami 和贡献者",
-      "description": "从图片、视频片段和音频提取画面与声音信息，供伙伴理解和讨论。",
+      "description": "理解图片、视频和音频。视频可智能选帧或按间隔采样，支持调整帧数和分析时长。",
       "repository": "https://github.com/iinukami/whalelife-plugin-vision",
       "installation": "https://github.com/iinukami/whalelife-plugin-vision/blob/main/README.md#开发验证和发行",
       "feedback": "https://github.com/iinukami/whalelife-plugin-vision/issues",
