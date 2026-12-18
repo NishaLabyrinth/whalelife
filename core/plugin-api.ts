@@ -146,7 +146,22 @@ export interface ChatReply {
 export interface LLMAPI { chat(options: ChatOptions): Promise<ChatReply>; }
 
 export type PersonaChoice = { id: string; name: string; model: string | null };
-export interface PersonasAPI { list(): PersonaChoice[]; }
+export type PersonaTransferFile = { filename: string; bytes: Uint8Array };
+export type PersonaDraft = { name: string; prompt: string };
+/** A file adapter, not a grant. Only the host console can start a transfer. */
+export interface PersonaTransferAdapter {
+  /** Parse only the file the user chose to share. Do not execute card content. */
+  parse?(file: PersonaTransferFile): PersonaDraft | Promise<PersonaDraft>;
+  /** Only the individually approved fields are present. */
+  serialize?(fields: Partial<PersonaDraft>): PersonaTransferFile | Promise<PersonaTransferFile>;
+  /** Successful creation only. No user edits, persona ID or history are returned. */
+  onImported?(): void | Promise<void>;
+}
+export interface PersonasAPI {
+  list(): PersonaChoice[];
+  /** Optional on older hosts. One adapter per plugin instance. */
+  registerTransfer?(adapter: PersonaTransferAdapter): () => void;
+}
 export type SessionRun = {
   sessionId?: string; persona?: string; text: string; permission?: Permission;
   origin?: OriginDetails; signal?: AbortSignal; onChunk?: (text: string) => void;

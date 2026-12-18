@@ -14,6 +14,7 @@ import { TurnInput } from "./turn-input.ts";
 import { conversationRows } from "./channel-history.ts";
 import { toolContentSnapshot } from "./tool-content.ts";
 import { PluginWebRegistry } from "./plugin-web.ts";
+import { PersonaTransfers, TransferError } from "./persona-transfer.ts";
 import { WebClientDisconnectedError } from "./web-errors.ts";
 import { OfficialPlugins } from "./official-plugins.ts";
 import { CommunityPackages, installedCommunityPackages, type ReviewedCommunityEntry } from "./community-packages.ts";
@@ -52,6 +53,11 @@ export async function startWeb(config: any, services: any, runtime: any) {
   })();
   const channels = services.channels ?? new Channels(memory, sessions, config);
   const tokens = new Set<string>();
+  const transfers = new PersonaTransfers(runtime.personaTransfers, services);
+  // Only a top-level console document gets a tab key. Never put it in plugin
+  // frames, plugin request headers, URLs, or browser storage.
+  const transferTabs = new Map<string, string | undefined>();
+  const resetTransfers = () => { transferTabs.clear(); transfers.reset(); };
   const routes = new PluginWebRegistry();
   const official = new OfficialPlugins(runtime);
   const cacheDiagnostics = new CacheDiagnostics(services.modelConfig, services.executionArchive?.root);
@@ -172,14 +178,14 @@ export async function startWeb(config: any, services: any, runtime: any) {
     "console-access.js",
     "network-settings.js",
     "personas.js",
+    "persona-transfer.js",
     "memory.js",
     "context.js",
     "extensions.js",
   ]);
-  const authorized = (req: any) =>
-    tokens.has(
-      (req.headers.cookie ?? "").match(/(?:^|; )whale=([a-f0-9]+)/)?.[1],
-    );
+  const loginToken = (req: IncomingMessage) =>
+    (req.headers.cookie ?? "").match(/(?:^|; )whale=([a-f0-9]+)/)?.[1] ?? "";
+  const authorized = (req: IncomingMessage) => tokens.has(loginToken(req));
   const body = async (req: any, limit = 65536) => {
     const chunks: Buffer[] = [];
     let size = 0;
@@ -258,7 +264,17 @@ export async function startWeb(config: any, services: any, runtime: any) {
           "Content-Security-Policy":
             "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://raw.githubusercontent.com/iinukami/whalelife/main/market/assets/community-icons/; connect-src 'self' https://raw.githubusercontent.com/iinukami/whalelife/main/market/catalog.json; frame-src 'self'; frame-ancestors 'none'; base-uri 'none'",
         });
-        res.end(await readFile(new URL("./ui/index.html", import.meta.url)));
+        let html = await readFile(new URL("./ui/index.html", import.meta.url), "utf8");
+        // HTTP on a LAN does not necessarily carry Fetch Metadata headers.
+        const dest = req.headers["sec-fetch-dest"], mode = req.headers["sec-fetch-mode"];
+        if (req.headers.accept?.includes("text/html") && ((dest === "document" && mode === "navigate") ||
+            (!dest && !mode && !req.headers.origin))) {
+          const tab = randomBytes(16).toString("hex");
+          if (transferTabs.size >= 512) transferTabs.delete(transferTabs.keys().next().value!);
+          transferTabs.set(tab, authorized(req) ? loginToken(req) : undefined);
+          html = html.replace("<head>", `<head><meta name="wl-persona-tab" content="${tab}">`);
+        }
+        res.end(html);
         return;
       }
       if (req.method === "POST" && req.url === "/api/login") {
@@ -281,6 +297,31 @@ export async function startWeb(config: any, services: any, runtime: any) {
         return send(200, { ok: true });
       }
       if (!authorized(req)) return send(401, { error: "请先登录" });
+      if (pathname === "/api/persona/transfer" && req.method === "POST") {
+        const { origin, referer } = req.headers;
+        const site = req.headers["sec-fetch-site"], dest = req.headers["sec-fetch-dest"];
+        if (!origin || referer !== origin + "/" || (site && site !== "same-origin") || (dest && dest !== "empty") ||
+            req.headers["content-type"]?.split(";")[0] !== "application/json")
+          return send(403, { error: "请从主干控制台发起人格操作" });
+        const stop = new AbortController();
+        const abort = () => stop.abort();
+        res.once("close", abort);
+        try {
+          const input = await body(req, 6 * 1024 * 1024);
+          const session = loginToken(req), tab = input?.tab;
+          if (!transferTabs.has(tab) || (transferTabs.get(tab) ?? session) !== session)
+            return send(403, { error: "控制台窗口已失效，请刷新后再试" });
+          transferTabs.set(tab, session);
+          const signal = AbortSignal.any([lifetime.signal, stop.signal]);
+          const result = await transfers.handle(input, session, signal,
+            () => transferTabs.get(tab) === session && authorized(req) && access.allows(req));
+          return send(200, result);
+        } catch (error) {
+          // Do not forward parser errors, card bytes, prompt contents or tickets to the generic logger.
+          if (!res.destroyed) return send(400, { error: error instanceof TransferError ? error.message : "人格操作失败，请检查文件或重新预览" });
+          return;
+        } finally { res.off("close", abort); }
+      }
       if (pathname === "/api/console/access" && req.method === "GET") return send(200, access.view());
       if (pathname === "/api/console/access" && req.method === "POST") {
         if (req.headers["content-type"]?.split(";")[0].trim().toLowerCase() !== "application/json")
@@ -1007,6 +1048,7 @@ export async function startWeb(config: any, services: any, runtime: any) {
     () => createServer(handleRequest).on("upgrade", handleUpgrade),
     () => {
       tokens.clear();
+      resetTransfers();
       for (const ws of wss.clients) ws.terminate();
     });
   const warning = await access.start();
@@ -1020,6 +1062,7 @@ export async function startWeb(config: any, services: any, runtime: any) {
     pages: () => routes.pages(),
     async close() {
       lifetime.abort(Error("核心正在关闭"));
+      resetTransfers();
       const handlers = routes.close();
       for (const ws of wss.clients) ws.terminate();
       wss.close();

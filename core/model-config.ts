@@ -790,7 +790,26 @@ export class ModelConfig {
     return task;
   }
   savePersona(input: any) {
+    return this.persistPersona(input);
+  }
+  /** Host-only. Pin the reviewed fields before waiting for other config writes. */
+  async importPersona(
+    input: { name: string; prompt: string; configRevision: string },
+    guard: () => void,
+  ) {
+    const fields = ["name", "prompt", "configRevision"];
+    if (!object(input) || typeof guard !== "function" ||
+        Reflect.ownKeys(input).length !== fields.length || !fields.every(key => Object.hasOwn(input, key)))
+      throw new ModelConfigError("人格导入只接受名称、正文和配置版本");
+    const { name, prompt, configRevision } = input;
+    // Unpaired surrogates would be replaced when encoding the reviewed prompt as UTF-8.
+    if ([name, prompt].some(value => typeof value !== "string" || /[\ud800-\udfff]/u.test(value)))
+      throw new ModelConfigError("人格名称或正文不是有效文本");
+    return this.persistPersona({ name, prompt, configRevision }, guard);
+  }
+  private persistPersona(input: any, guard?: () => void) {
     const task = this.queue.then(async () => {
+      guard?.();
       this.snapshot();
       const raw = await readFile(this.file, "utf8");
       const expected = input?.configRevision;
@@ -821,6 +840,13 @@ export class ModelConfig {
       if (!creating && !Object.hasOwn(disk.personas ?? {}, personaId))
         throw new ModelConfigError("人格不存在");
       const name = text(input.name, "人格名称", 100);
+      if (guard) {
+        const comparable = (s: string) => s.trim().normalize("NFC").replace(/\s+/gu, " ");
+        const key = comparable(name);
+        if (Object.hasOwn(disk.personas, personaId)) throw conflict();
+        if (Object.entries<any>(disk.personas).some(([id, p]) => comparable(p.name || id) === key))
+          throw new ModelConfigError("已存在同名人格，请修改名称后再导入", 409);
+      }
       const selected = input.model ?? null;
       if (selected !== null) resolveModel(this.config, selected);
       if (input.activate)
@@ -864,10 +890,12 @@ export class ModelConfig {
           throw conflict();
         if (!creating && hash(await readFile(file, "utf8")) !== input.revision)
           throw conflict();
+        guard?.();
         await rename(temp, file);
         promptWritten = true;
         if (hash(await readFile(this.file, "utf8")) !== expected)
           throw conflict();
+        guard?.();
         await rename(configTemp, this.file);
       } catch (error) {
         // Roll back only our own prompt write if publishing configuration failed.
