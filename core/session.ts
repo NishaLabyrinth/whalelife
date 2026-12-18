@@ -7,14 +7,15 @@ import { conversationRows } from "./channel-history.ts";
 import { channelFailureReason } from "./channel-errors.ts";
 import { storageFailureDetails } from "./storage-errors.ts";
 import { thinkingToolHistory } from "./llm.ts";
-import { ModelHistoryReasoningError, officialDeepSeek } from "./model-http.ts";
+import { logUsage, ModelHistoryReasoningError, officialDeepSeek } from "./model-http.ts";
+import { performanceSnapshot } from "./inference-performance.ts";
 import { glmToolProvider } from "./glm-compat.ts";
 import { reasoningLanguageMessages } from "./reasoning-language.ts";
 import { EmptyModelResponseError } from "./model-response-error.ts";
 import { requestsProtocolExample, ToolProtocolStream } from "./tool-protocol-stream.ts";
 import { promptText, toolContentMessage, TOOL_CONTENT_LIMITS } from "./tool-content.ts";
 import { channelImageParts, containsAttachedImageBytes, isUnsupportedChannelImage, safeChannelDescription, withPrivateChannelImages } from "./channel-images.ts";
-import type { ChannelImage, ChatMessage, TransientContext, SessionBackgroundInput, SessionBackgroundReceipt } from "./plugin-api.ts";
+import type { ChannelImage, ChatMessage, InferencePerformance, TransientContext, SessionBackgroundInput, SessionBackgroundReceipt } from "./plugin-api.ts";
 import { prepareSessionBackground, isContextHistoryRow } from "./session-background.ts";
 import { SessionContextProviders, contextReference } from "./session-context-provider.ts";
 import { transientContext } from "./session-isolation.ts";
@@ -101,6 +102,10 @@ function needsDiaryBudget(state: any, enabled?: boolean) {
 
 export class Sessions {
   private readonly quotedConnections = new Set<string>();
+  // A process-local display cache. No timing or backend state enters chat history.
+  private readonly latestMetrics = new Map<string, {
+    message: string; connection: string; metrics: InferencePerformance;
+  }>();
   private historyFormat(p: any, tools: unknown[], legacy: boolean, rows: any[]): HistoryFormat {
     const thinking = thinkingToolHistory(p.provider, tools);
     if (legacy) return thinking;
@@ -140,6 +145,7 @@ export class Sessions {
   async close() {
     this.beginClose();
     await Promise.allSettled([...this.flights, this.diaries.drain()]);
+    this.latestMetrics.clear();
   }
   private async operation<T>(externalSignal: AbortSignal | undefined, run: (signal: AbortSignal) => Promise<T>): Promise<T> {
     const signal = AbortSignal.any([this.controller.signal, ...(externalSignal ? [externalSignal] : [])]);
@@ -290,8 +296,12 @@ export class Sessions {
     const memoryRevision = engine
       ? await engine.contextRevision(id, storedRows)
       : undefined;
+    const recent = this.latestMetrics.get(id);
+    const showMetrics = recent && last?.id === recent.message && last.persona_revision === p.revision &&
+      recent.connection === diaryConnection(p.provider);
     const status = {
       id,
+      ...(showMetrics && { performance: { ...recent.metrics } }),
       name: meta?.name || null,
       policy,
       context_estimate: { input_tokens: estimatedInput, reserved_output_tokens: reservedOutput,
@@ -864,6 +874,7 @@ export class Sessions {
       let literalExample = requestsProtocolExample(text);
       const offeredNames = new Set<string>(toolList.map((item: any) => item.function.name));
       let measured: any = null;
+      let metrics: InferencePerformance | undefined;
       let sample: ContextSample | undefined;
       let temporaryPrompt = transient || channelPictures.length > 0;
       let missingInputUsage = false;
@@ -945,6 +956,7 @@ export class Sessions {
         try {
           reply = await llm.chat({
             provider: activeTools.length ? glmToolProvider(p.provider) : p.provider, messages, tools: activeTools,
+            includePerformance: true,
             onChunk: channelPictures.length ? undefined : stream?.push ?? onChunk, signal: requestSignal,
             ...(layout === "claude" && frame.volatileStart !== undefined ? { cacheVolatileStart: frame.volatileStart } : {}),
             ...(showReasoning && route?.onReasoning && {
@@ -995,8 +1007,10 @@ export class Sessions {
         // Structured calls are authoritative, even when the provider also
         // supplied literal markup in content. Never construct calls from text.
         if (reply.toolCalls.length) stream?.flushUnclassified();
+        metrics = performanceSnapshot(reply.performance);
         await execution?.write("model_result", { round: turn.round, elapsed_ms: Date.now() - modelStarted,
-          usage: reply.usage, tool_calls: reply.toolCalls.length, final_reply: !reply.toolCalls.length });
+          usage: logUsage(reply.usage), tool_calls: reply.toolCalls.length, final_reply: !reply.toolCalls.length,
+          ...(metrics && { performance: metrics }) });
         measured = requestUsage(reply.usage, p.provider, limit.tokens);
         // Later calls can include ephemeral tool output and reasoning. The public
         // usage counter still reports the final call, independently of calibration.
@@ -1147,12 +1161,13 @@ export class Sessions {
       // 漏报或格式过渡期间未取得可信新样本时，只沿用已验证的前缀，不填补账单。
       const reuseEstimate = temporaryPrompt || missingInputUsage || (!!calibration?.transition && !sample);
       const baseline = reuseEstimate ? calibration?.sample : sample;
+      const assistantId = input?.assistantMessageId || randomUUID();
       await memory.appendEvent({
         type: "message",
         ...source,
         origin: { ...source.origin, action: "生成回复" },
         session: id,
-        ...(input?.assistantMessageId && { id: input.assistantMessageId }),
+        id: assistantId,
         role: "assistant",
         // User-facing conversation is primary history. Technical plugin runs retain their opt-in privacy.
         text: transient && turn.transient ? TRANSIENT_REPLY : final,
@@ -1165,6 +1180,11 @@ export class Sessions {
         memory_revision: memoryRevision,
         ...(memoryNotice ? { memory_notice: memoryNotice } : {}),
       });
+      this.latestMetrics.delete(id);
+      if (metrics) {
+        if (this.latestMetrics.size >= 256) this.latestMetrics.delete(this.latestMetrics.keys().next().value!);
+        this.latestMetrics.set(id, { message: assistantId, connection: diaryConnection(p.provider), metrics });
+      }
       afterReply?.(sample, reuseEstimate);
       if (!task && legacy && engine && !shortAttempted) {
         const currentRows = (await engine.contextRows(id)).filter(isContextHistoryRow);

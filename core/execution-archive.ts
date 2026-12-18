@@ -13,7 +13,7 @@ import { storageFailureDetails } from "./storage-errors.ts";
 
 const runPattern = /^\d{17}_[a-f0-9]{32}$/;
 const hidden = "[已隐藏]";
-const usageCount = /^(?:(?:prompt|completion|total|input|output|cached|reasoning|audio|accepted_prediction|rejected_prediction)_tokens|prompt_cache_(?:hit|miss)_tokens)$/;
+const usageCount = /^(?:(?:prompt|completion|total|input|output|cached|reused|processed|reasoning|audio|accepted_prediction|rejected_prediction)_tokens|prompt_cache_(?:hit|miss)_tokens)$/;
 const usageDetails = /^(?:prompt|completion|input|output)_tokens_details$/;
 const validCount = (value: unknown) => Number.isSafeInteger(value) && Number(value) >= 0;
 /** Private diagnostic snapshots, never prompts, reasoning, credentials or binary attachments. */
@@ -51,7 +51,7 @@ export function diagnosticSnapshot(value: unknown, secrets: string[] = []): any 
       result = {};
       for (const [key, child] of Object.entries(item).slice(0, 50)) {
         const label = clean(key);
-        const count = usageCount.test(key) && validCount(child);
+        const count = usageCount.test(key) && (validCount(child) || child === null);
         const details = !countsOnly && usageDetails.test(key) && child !== null &&
           typeof child === "object" && !Array.isArray(child);
         Object.defineProperty(result, label, { enumerable: true, value:

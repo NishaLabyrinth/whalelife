@@ -4,6 +4,7 @@
  */
 import type { Logger } from "./logger.ts";
 import type { ModelTool } from "./plugin-api.ts";
+import { InferenceMeter } from "./inference-performance.ts";
 import type { RegisteredToolOrder } from "./tool-order.ts";
 import {
   isOfficialGemini,
@@ -13,7 +14,7 @@ import {
 } from "./model-config.ts";
 import { isOfficialClaude } from "./claude-compat.ts";
 import { CLAUDE_CUSTOM_CACHE_CONTROL_ERROR, claudeMessagesRequest, ClaudeStream } from "./claude-native.ts";
-import { withModelResponse, modelErrorMessage, upstreamModelError, channelUsage } from "./model-http.ts";
+import { withModelResponse, modelErrorMessage, upstreamModelError, channelUsage, logUsage } from "./model-http.ts";
 import { channelImagesArePrivate } from "./channel-images.ts";
 import { reasoningLanguageMessages } from "./reasoning-language.ts";
 import type { Diagnostics } from "./diagnostics.ts";
@@ -153,8 +154,9 @@ export class LLM {
         opts.provider,
         endpoint,
         payload,
-        async (response, trace, progress) => {
+        async (response, trace, progress, sentAt) => {
           if (!response.body) throw Error("模型返回空响应");
+          const meter = opts.includePerformance === true ? new InferenceMeter(sentAt) : undefined;
           let buffer = "",
             text = "",
             finishReason: string | undefined,
@@ -172,6 +174,7 @@ export class LLM {
           const claudeStream = native ? new ClaudeStream() : undefined;
           let done = false;
           const handle = (obj: any) => {
+            meter?.observe(obj);
             const observed = obj?.choices?.[0]?.delta;
             const observedReasoning = readReasoningDelta(observed, compatibility);
             trace?.emit("response.chunk", { phase: "sse", raw: obj,
@@ -256,10 +259,12 @@ export class LLM {
           buffer += decoder.decode();
           if (buffer.trim()) consume(buffer.trim());
           if (!done) throw Error("模型流意外中断");
+          const metrics = meter?.finish();
           this.logger.info("LLM 完成", {
             model: opts.provider.model,
             ms: Date.now() - start,
-            usage,
+            usage: logUsage(usage),
+            ...(metrics && { performance: metrics }),
             ...(finishReason === undefined ? {} : { finish_reason: finishReason }),
           });
           if (usage !== undefined) trace?.emit("request.usage", { usage, mode: "snapshot", stage: "final" });
@@ -268,6 +273,7 @@ export class LLM {
           trace?.finish({ text, tool_calls: calls.filter(Boolean),
             ...(protocolReasoning === undefined ? {} : { reasoning_content: protocolReasoning }) });
           return { text, toolCalls: calls.filter(Boolean), usage,
+            ...(metrics && { performance: metrics }),
             ...(finishReason === undefined ? {} : { finish_reason: finishReason }),
             ...(protocolReasoning === undefined ? {} : { reasoning_content: protocolReasoning }),
             ...(assistantBlocks?.length ? { claude_content_blocks: assistantBlocks } : {}) };

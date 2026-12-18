@@ -36,6 +36,19 @@ WhaleLife 是独立于交流平台的机器人。主干的职责固定为五项�
 
 `ctx.llm.chat()` 的返回值可选增加 `finish_reason`：服务商提供结束原因时返回，`length` 表示生成被截断；未知原因归一为 `unknown`，未提供时省略。已有 `text/toolCalls/usage/reasoning_content` 语义不变，插件自行决定如何处理截断。主干的记忆整理会拒绝提交截断结果；普通聊天和插件直接调用不自动重试或改变思考设置。
 
+### 单次请求的性能指标
+
+插件直接调用 `ctx.llm.chat({ model, messages, includePerformance: true })` 时，可以从 `reply.performance` 读取本次请求的指标。选项仅在主干内部使用，不发给模型。旧宿主和未请求时允许缺少该字段。普通会话在 `ctx.sessions.context(id, persona)` 的顶层可选字段 `performance` 返回最近回复最后一次请求的同类指标，仅在当前进程有对应记录时可用。
+
+| 字段 | 来源 |
+| --- | --- |
+| `input_tokens`、`cached_tokens` | 接口输入用量及按既有缓存口径核对的命中数 |
+| `reused_tokens`、`processed_tokens` | 推理后端明确返回的 `timings.cache_n` 和 `timings.prompt_n`。不拿接口的未命中数代替重新处理量 |
+| `prefill_ms` | 推理后端返回的 `timings.prompt_ms` |
+| `first_text_ms`、`total_ms` | 从发送请求到首个非空 `delta.content`、到响应流结束的本地耗时，单位为毫秒。思考字段、空白和工具调用不算正文 |
+
+只采集标量，未知值为 `null`。同一条 SSE 流中分开放置的用量和耗时按字段读取，重复快照不相加。无正文时 `first_text_ms` 为 `null`。不修改原始 `reply.usage` 的返回规则，性能数据不参与计费、上下文校准或日记触发。
+
 ## 会话工具顺序
 
 主干首次记录可用工具时按函数名排列，以后同一批新增的工具按名称追加在末尾。插件停用期间不发送其工具，重新启用后同名工具回到原有顺位。主干重启后从 `config/tool-order.json` 恢复顺序。注册工具时请使用稳定的名称；改名会作为新工具追加。插件直接调用 `ctx.llm.chat()` 时自带的工具清单独立处理。
