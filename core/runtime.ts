@@ -15,9 +15,11 @@ import { PluginEvents } from "./plugin-events.ts";
 import { PluginProcess, pluginRuntimeOptions, type PluginRuntimeOptions } from "./plugin-process.ts";
 import { assertPluginCompatibility, PLUGIN_API_VERSION } from "./plugin-compatibility.ts";
 import { OptionalServices } from "./optional-services.ts";
+import { PersonaTransferRegistry } from "./persona-transfer.ts";
 import { normalizeModelPreset } from "./model-config.ts";
 import type { ModelPreset, ModelPresetsAPI } from "./plugin-api.ts";
 export class Runtime {
+  readonly personaTransfers = new PersonaTransferRegistry();
   bus = new Cordis();
   records = new Map<string, any>();
   services = new Map<string, any>();
@@ -332,7 +334,14 @@ export class Runtime {
             return value.diagnostics?.enabled ? value.diagnostics.run({ plugin_id: id, purpose: "plugin_chat" }, run) : run();
           } };
           if (name === "models" || name === "personas") facade = { list: (...args: any[]) => { alive(); return value.list(...args); },
-            ...(name === "models" ? { connection: (selected: string) => { alive(); return value.connection(selected); } } : {}) };
+            ...(name === "models" ? { connection: (selected: string) => { alive(); return value.connection(selected); } } : {
+              registerTransfer: (adapter: any) => {
+                alive();
+                const dispose = this.personaTransfers.register(id, manifest.name, controller.signal, adapter,
+                  () => record.status === "active" && this.records.get(id) === record);
+                return native.effect(() => dispose);
+              },
+            }) };
           if (name === "sessions") facade = value.plugin(id, controller.signal);
           Object.freeze(facade); facades.set(name, facade); return facade;
         }
