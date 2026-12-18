@@ -127,6 +127,16 @@ export interface ModelUsage {
   total_tokens?: number;
   [field: string]: unknown;
 }
+/** One completed model request. Missing measurements stay null, including tool-only first text. */
+export interface InferencePerformance {
+  input_tokens: number | null;
+  cached_tokens: number | null;
+  reused_tokens: number | null;
+  processed_tokens: number | null;
+  prefill_ms: number | null;
+  first_text_ms: number | null;
+  total_ms: number | null;
+}
 export interface ChatOptions {
   model: string;
   messages: ChatMessage[];
@@ -134,6 +144,8 @@ export interface ChatOptions {
   max_tokens?: number;
   signal?: AbortSignal;
   onChunk?: (text: string) => void;
+  /** Local observation only. Does not change request parameters or enable prompt capture. */
+  includePerformance?: boolean;
 }
 export interface ChatReply {
   text: string;
@@ -142,6 +154,7 @@ export interface ChatReply {
   finish_reason?: string;
   toolCalls: ({ id: string; name: string; arguments: string } & ToolProtocolExtras)[];
   usage?: ModelUsage;
+  performance?: InferencePerformance;
 }
 export interface LLMAPI { chat(options: ChatOptions): Promise<ChatReply>; }
 
@@ -226,6 +239,8 @@ export interface RequestUsage {
   context_scope?: "isolated" | "task";
 }
 export interface SessionContext {
+  /** Last reply's final request, if still available in this host process. */
+  performance?: InferencePerformance;
   context_estimate?: { input_tokens: number; reserved_output_tokens: number; total_tokens: number;
     percent: number | null; source: "estimate"; calibrated?: boolean };
   diary?: { count: number; covered_messages: number; remaining_messages: number; chars: number;
