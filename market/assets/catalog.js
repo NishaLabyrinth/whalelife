@@ -696,6 +696,32 @@ window.WHALELIFE_CATALOG = {
           "assetUrl": "https://github.com/FelixTaXk/whalelife-community-qq-group/releases/download/v0.6.10/qq-group-0.6.10-win32-x64.wlpkg.gz",
           "sha256": "4d298a9a1f637ee4c564e5a93afd4258a0e226af6fb27e85fbe4f396277fae5b",
           "sizeBytes": 49302
+        },
+        {
+          "version": "0.6.10",
+          "arch": "x64",
+          "platform": "linux",
+          "hostRange": "0.1.27",
+          "dependencies": {
+            "qq": "0.29.0"
+          },
+          "assetUrl": "https://github.com/FelixTaXk/whalelife-community-qq-group/releases/download/v0.6.10/qq-group-0.6.10-win32-x64.wlpkg.gz",
+          "sizeBytes": 49302,
+          "sha256": "4d298a9a1f637ee4c564e5a93afd4258a0e226af6fb27e85fbe4f396277fae5b",
+          "parentCompatibility": "minimum"
+        },
+        {
+          "version": "0.6.10",
+          "arch": "arm64",
+          "platform": "linux",
+          "hostRange": "0.1.27",
+          "dependencies": {
+            "qq": "0.29.0"
+          },
+          "assetUrl": "https://github.com/FelixTaXk/whalelife-community-qq-group/releases/download/v0.6.10/qq-group-0.6.10-win32-x64.wlpkg.gz",
+          "sizeBytes": 49302,
+          "sha256": "4d298a9a1f637ee4c564e5a93afd4258a0e226af6fb27e85fbe4f396277fae5b",
+          "parentCompatibility": "minimum"
         }
       ]
     },
