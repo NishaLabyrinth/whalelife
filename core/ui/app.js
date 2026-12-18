@@ -83,6 +83,7 @@ function plainText(text) {
 }
 
 class ConsoleApp {
+  nudges = this.readNudges();
   content = $("content");
   chatWS = null;
   logWS = null;
@@ -459,7 +460,6 @@ class ConsoleApp {
     this.updateChatControls();
     try {
       await this.syncSession({ id });
-      this.state.chatDraft = "";
       this.render();
     } finally {
       this.sessionChanging = false;
@@ -523,6 +523,11 @@ class ConsoleApp {
     if (sequence !== this.sessionSync || this.state.chatBusy) return;
     this.sessionReady = true;
     if (this.state.session !== id) {
+      // 回填或取回的文字也属于原会话。手动切换和跟随其他窗口共用这条路径。
+      const drafts = this.chatDrafts ||= new Map();
+      if (this.state.session && this.state.chatDraft) drafts.set(this.state.session, this.state.chatDraft);
+      this.state.chatDraft = drafts.get(id) || "";
+      drafts.delete(id);
       this.state.sessionContext = null;
       // 换个会话，上一份「查看模型原文」的展开状态就不作数了
       this.detailsOpen = new Set();
@@ -556,6 +561,7 @@ class ConsoleApp {
       .map((message) => message.external_message_id));
     for (const entry of [...(this.state.pendingAttachmentsBySession?.[id] || [])])
       if (entry.clientId && landed.has(entry.clientId)) this.clearPendingAttachments(id, entry.clientId);
+    this.reconcileNudges(id, this.state.messages);
     this.renderPendingImages();
 
 
@@ -1271,7 +1277,8 @@ class ConsoleApp {
       if (!current()) return;
       if (kind === "logs") this.state.logs = [];
       this.updateConnection();
-      if (kind === "chat" && attempt > 0 && this.state.pendingAttachmentsBySession[this.state.session])
+      if (kind === "chat" && attempt > 0 &&
+          (this.state.pendingAttachmentsBySession?.[this.state.session] || this.unsentNudges.length))
         this.syncView();
       if (this.state.page === "chat") this.updateChatControls();
       if (this.state.page === "logs") this.render();
@@ -1286,37 +1293,7 @@ class ConsoleApp {
         return;
       }
       if (data.type === "append") {
-        const entered = data.status === "accepted" || data.status === "duplicate";
-        if (data.status === "accepted") this.toast("已并入本轮");
-        else if (data.status === "duplicate") this.toast("这句已经并进去了");
-        else if (data.status === "full") this.toast("本轮补充已满，这句没进去", true);
-        else if (data.reason === "queued") this.toast("这一轮还在排队，开始回复后可以再补充", true);
-        else if (data.status === "closed") this.toast("本轮未接收这条补充，可以重发", true);
-        else this.toast(data.error || "补充没送进去", true);
-        // 没进去的补充不能留成一条看着已发出的虚线气泡，原文放回输入框。
-        // 按 messageId 找，而不是只看「最后一条待定」——done 可能比这条回执先到。
-        const pending =
-          this.pendingNudge && (!data.messageId || this.pendingNudge.messageId === data.messageId)
-            ? this.pendingNudge
-            : null;
-        if (pending) this.pendingNudge = null;
-        if (!entered) {
-          const nudgeId = data.messageId ? "n_" + data.messageId : pending?.nudgeId;
-          const bubble = nudgeId && this.state.messages.find(message => message.nudgeId === nudgeId);
-          const original = bubble?.text || pending?.text || (typeof data.text === "string" ? data.text : "");
-          if (nudgeId) this.state.messages = this.state.messages.filter((m) => m.nudgeId !== nudgeId);
-          // 原文不能丢：输入框空着就放回去；已经有草稿就排进「未送达」，让用户决定重发还是丢弃
-          if (original) {
-            const box = $("chat-input");
-            if (box && !(box.value || "").trim()) {
-              box.value = original;
-              this.state.chatDraft = original;
-            } else {
-              (this.unsentNudges ||= []).push({ text: original, messageId: data.messageId || "" });
-            }
-          }
-          if (this.state.page === "chat") this.renderMessages();
-        }
+        this.receiveNudge(data);
         return;
       }
       if (data.type === "started") {
@@ -1378,7 +1355,7 @@ class ConsoleApp {
         if (data.type === "done" && this.reply?.reasoning && typeof data.messageId === "string")
           this.reply.id = data.messageId;
         this.turn = null;
-        this.pendingNudge = null;
+        this.markUnconfirmedNudges();
         if (data.type === "done") {
           const sent = this.pendingSend;
           this.pendingSend = null;
@@ -1436,6 +1413,7 @@ class ConsoleApp {
     ws.onclose = () => {
       if (!current()) return;
       this.updateConnection();
+      if (kind === "chat") this.markUnconfirmedNudges();
       if (kind === "chat" && this.state.chatBusy) {
         const pending = this.pendingSend;
         this.pendingSend = null;
@@ -1471,6 +1449,7 @@ class ConsoleApp {
     const wasUpdating = resetHostUpdateSession(this);
     this.reloadAfterHostUpdate = wasUpdating;
     this.authenticated = false;
+    this.markUnconfirmedNudges();
     this.reply = null;
     this.turn = null;
     this.state.chatBusy = false;
@@ -1692,12 +1671,15 @@ class ConsoleApp {
       if (images.length) return this.toast("补充消息先别带图，等这轮跑完再发", true);
       // 稳定 ID：同一句重送不会写出两条历史，服务端按它去重。
       const messageId = "nudge_" + Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
-      this.chatWS.send(
-        JSON.stringify({ append: true, session: this.state.session, turn: this.turn, text, messageId }),
-      );
+      try {
+        this.chatWS.send(JSON.stringify({ append: true, session, turn: this.turn, text, messageId }));
+      } catch {
+        return this.toast("补充未发出，原文已留在输入框。", true);
+      }
+      (this.nudges ||= []).push({ session, messageId, text, status: "sending" });
+      this.saveNudges();
       const nudgeId = "n_" + messageId;
       this.state.messages.push({ role: "user", text, nudge: true, nudgeId });
-      this.pendingNudge = { text, nudgeId, messageId };
       this.state.chatDraft = "";
       $("chat-input").value = "";
       this.renderMessages();
@@ -1843,7 +1825,6 @@ class ConsoleApp {
     this.updateChatControls();
     try {
       await this.syncSession({ create: true });
-      this.state.chatDraft = "";
       this.render();
     } catch (error) {
       this.toast(error.message, true);
@@ -1884,6 +1865,7 @@ class ConsoleApp {
     const personaName = this.state.status.personaName || "助手";
     const box = $("messages");
     if (!box) return;
+    this.renderUnsentNudges();
     // 重画会整块换掉 innerHTML，滚动位置跟着归零。这里先记住：贴底才跟到底，
     // 否则原地不动——否则定时刷新一次就把正在读的旧消息甩到最新。
     const prevTop = box.scrollTop;
@@ -1925,7 +1907,6 @@ class ConsoleApp {
     this.ensureChatScroll();
     this.renderOutline();
     if (this.pendingRestore) this.restoreChatView(box);
-    this.renderUnsentNudges();
   }
   takeScrollPin() {
     const pin = this.pendingScrollBottom === true;
@@ -1998,6 +1979,7 @@ class ConsoleApp {
         hasMore: page.hasMore,
       };
       const rows = messageRows(page.items, page.positions);
+      this.reconcileNudges(id, rows);
       // 只有拉到顶（start 0）才敢说「前面没有更早的了」，这时已加载的轮序就是全会话轮序。
       // 中间那几页只攒了个半截数，不能拿去显示成绝对轮号，宁可继续标「已加载」。（勘 2026-11-26 修）
       this.railPrefix = page.start === 0 ? 0 : undefined;
@@ -2043,13 +2025,93 @@ class ConsoleApp {
     if (nearBottom) box.scrollTop = box.scrollHeight;
     this.syncRail();
   }
-  /** 被拒且没处放的补充排在这里：能重发，也能显式丢掉。不碰输入框里正在写的草稿。 */
+  // 回执只有 messageId。保留每条补充发出时的会话，不能从回执到达时的页面推断。
+  readNudges() {
+    try {
+      const items = JSON.parse(sessionStorage.getItem("whalelife.pendingNudges") || "[]");
+      const seen = new Set();
+      const result = [];
+      for (const item of items) {
+        if (!item || typeof item.session !== "string" || !item.session ||
+            typeof item.text !== "string" || !item.text.trim() ||
+            typeof item.messageId !== "string" || !NUDGE_ID.test(item.messageId) || seen.has(item.messageId)) continue;
+        seen.add(item.messageId);
+        result.push({ session: item.session, messageId: item.messageId, text: item.text,
+          status: item.status === "failed" ? "failed" : "unknown" });
+      }
+      return result;
+    } catch { return []; }
+  }
+  saveNudges() {
+    try {
+      if (this.nudges.length) sessionStorage.setItem("whalelife.pendingNudges", JSON.stringify(this.nudges));
+      else sessionStorage.removeItem("whalelife.pendingNudges");
+      this.nudgeSaveFailed = false;
+    } catch { this.nudgeSaveFailed = true; }
+  }
+  get unsentNudges() {
+    return (this.nudges || []).filter(item => item.session === this.state.session && item.status !== "sending");
+  }
+  forgetNudge(item) {
+    this.nudges = this.nudges.filter(entry => entry !== item);
+    this.saveNudges();
+  }
+  reconcileNudges(session, rows) {
+    if (!this.nudges?.length) return;
+    const ids = new Set(rows.filter(row => row.role === "user" && isNudgeRow(row)).map(row => row.external_message_id));
+    const remaining = this.nudges.filter(item => item.session !== session || !ids.has(item.messageId));
+    if (remaining.length === this.nudges.length) return;
+    this.nudges = remaining;
+    this.saveNudges();
+  }
+  markUnconfirmedNudges() {
+    // done 可能早于补充回执。撤下未确认的本地气泡，保留原文，绝不跨轮重发。
+    const pending = new Set();
+    for (const item of this.nudges || []) {
+      if (item.status !== "sending") continue;
+      item.status = "unknown";
+      pending.add("n_" + item.messageId);
+    }
+    if (pending.size) this.state.messages = this.state.messages.filter(m => !pending.has(m.nudgeId));
+  }
+  receiveNudge(data) {
+    const item = this.nudges?.find(entry => entry.messageId === data.messageId);
+    if (!item || item.status === "failed") return;
+    const here = item.session === this.state.session;
+    if (data.status === "accepted" || data.status === "duplicate") {
+      this.forgetNudge(item);
+      if (here) {
+        this.toast(data.status === "accepted" ? "已并入本轮" : "这句已经并进去了");
+        this.renderUnsentNudges();
+      }
+      return;
+    }
+    // 写入报错时历史行可能已经保存。只有明确未受理、仍在原轮且输入区空着，才直接回填。
+    const failed = ["closed", "full", "cancelled"].includes(data.status);
+    const box = here && this.state.page === "chat" && !this.sessionChanging && item.status === "sending"
+      ? $("chat-input") : null;
+    if (failed && box && !box.value && !this.composerImages().length) {
+      box.value = item.text;
+      this.state.chatDraft = item.text;
+      this.forgetNudge(item);
+    } else {
+      item.status = failed ? "failed" : "unknown";
+      this.saveNudges();
+    }
+    if (!here) return;
+    const nudgeId = "n_" + item.messageId;
+    this.state.messages = this.state.messages.filter((m) => m.nudgeId !== nudgeId);
+    if (data.status === "full") this.toast("本轮补充已满，这句没进去", true);
+    else if (data.reason === "queued") this.toast("这一轮还在排队，开始回复后可以再补充", true);
+    else this.toast(data.error || (failed ? "本轮未接收这条补充" : "补充送达情况待确认"), true);
+    if (this.state.page === "chat") this.renderMessages();
+  }
   renderUnsentNudges() {
     const bar = $("nudge-unsent");
     // 页面没渲染这一块，或者和消息容器是同一个节点（桩环境里常见），就别碰它，
     // 否则清空自己就等于把正文一起擦了。
     if (!bar || bar === $("messages")) return;
-    const list = this.unsentNudges || [];
+    const list = this.unsentNudges;
     if (!list.length) {
       bar.hidden = true;
       bar.innerHTML = "";
@@ -2057,13 +2119,14 @@ class ConsoleApp {
     }
     bar.hidden = false;
     bar.innerHTML =
-      `<span class="nudge-unsent-label">没送进去 ${list.length} 条</span>` +
+      (this.nudgeSaveFailed ? '<span role="alert">补充仅在当前页面保留，刷新前请处理。</span>' : "") +
       list
         .map(
-          (item, index) =>
-            `<span class="nudge-unsent-item" title="${e(item.text)}">${e(item.text.length > 24 ? item.text.slice(0, 24) + "…" : item.text)}` +
-            `<button type="button" class="btn small" data-nudge-resend="${index}">重发</button>` +
-            `<button type="button" class="btn small" data-nudge-drop="${index}">丢弃</button></span>`,
+          (item) =>
+            `<span class="nudge-unsent-item" title="${e(item.text)}"><span class="nudge-unsent-label">${item.status === "failed" ? "未送达" : "待确认，请先核对记录"}</span>` +
+            e(item.text.length > 24 ? item.text.slice(0, 24) + "…" : item.text) +
+            `<button type="button" class="btn small" data-nudge-resend="${e(item.messageId)}">取回</button>` +
+            `<button type="button" class="btn small" data-nudge-drop="${e(item.messageId)}">丢弃</button></span>`,
         )
         .join("");
     if (bar.dataset.bound) return;
@@ -2072,21 +2135,19 @@ class ConsoleApp {
       const resend = event.target.closest("[data-nudge-resend]");
       const drop = event.target.closest("[data-nudge-drop]");
       if (!resend && !drop) return;
-      const index = Number((resend || drop).dataset[resend ? "nudgeResend" : "nudgeDrop"]);
-      const item = (this.unsentNudges || [])[index];
-      if (!item) return;
-      if (drop) {
-        this.unsentNudges.splice(index, 1);
-        this.renderUnsentNudges();
-        return;
+      const id = (resend || drop).dataset[resend ? "nudgeResend" : "nudgeDrop"];
+      const item = this.unsentNudges.find(entry => entry.messageId === id);
+      if (!item || this.sessionChanging) return;
+      if (resend) {
+        const box = $("chat-input");
+        if (!box) return;
+        if (box.value || this.composerImages().length) return this.toast("请先处理输入框中的草稿或图片", true);
+        box.value = item.text;
+        this.state.chatDraft = item.text;
+        box.focus();
       }
-      this.unsentNudges.splice(index, 1);
-      const box = $("chat-input");
-      if (!box) return;
-      box.value = box.value.trim() ? item.text + "\n" + box.value : item.text;
-      this.state.chatDraft = box.value;
+      this.forgetNudge(item);
       this.renderUnsentNudges();
-      box.focus();
     });
   }
   filteredLogs() {

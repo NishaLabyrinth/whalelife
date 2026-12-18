@@ -2,19 +2,22 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Additional terms under AGPLv3 Section 7: see LICENSE-ADDITIONAL.
  */
+import { isOfficialClaude } from "./claude-compat.ts";
+
 export type CacheUsage = {
   hit_tokens: number | null;
   miss_tokens: number | null;
   hit_percent: number | null;
 };
 export type ReferenceCost = {
-  currency: "CNY";
+  currency: "CNY" | "USD";
   amount: number | null;
   min: number;
   max: number;
-  price_date: "2026-11-09";
-  period: "off_peak" | "peak_or_holiday";
+  price_date: string;
+  period?: "off_peak" | "peak_or_holiday";
   basis: "reference";
+  source?: string;
 };
 const tokens = (value: unknown): value is number => Number.isSafeInteger(value) && Number(value) >= 0;
 const object = (value: any) => value !== null && typeof value === "object" && !Array.isArray(value);
@@ -65,9 +68,52 @@ const prices = new Map<string, readonly [number, number, number]>([
   ["deepseek-v4-flash-vision-exp", flash],
   ["deepseek-v4-pro", [0.15, 4.5, 13.5]],
 ]);
+// USD per million tokens, verified 2026-12-14. These are reference rates only, not a bill;
+// excludes the 1.1x US-only inference_geo multiplier and 1-hour cache writes.
+// https://platform.claude.com/docs/en/about-claude/pricing
+const claudePricingSource = "https://platform.claude.com/docs/en/about-claude/pricing";
+type ClaudeRates = readonly [number, number, number, number];
+const claudePrices = new Map<string, { base: ClaudeRates; threshold?: number; over?: ClaudeRates }>([
+  ["claude-opus-5-5", { base: [4, 5, 0.2, 20] }],
+  ["claude-sonnet-5-5", { base: [2, 2.5, 0.1, 10] }],
+  ["claude-haiku-5-5", { base: [0.1, 0.125, 0.01, 0.5], threshold: 100_000, over: [0.5, 0.625, 0.05, 2.5] }],
+]);
+function claudeReferenceCost(raw: any, model: string, cache: CacheUsage): ReferenceCost | null {
+  const entry = claudePrices.get(model);
+  if (!entry) return null;
+  const prompt = raw.prompt_tokens, out = raw.completion_tokens;
+  const [inputRate, writeRate, readRate, outputRate] =
+    entry.threshold !== undefined && entry.over && prompt > entry.threshold ? entry.over : entry.base;
+  const knownCache = cache.hit_tokens !== null && cache.miss_tokens !== null;
+  let amount: number | null, min: number, max: number;
+  if (knownCache) {
+    if (cache.miss_tokens! === 0) {
+      amount = (cache.hit_tokens! * readRate + out * outputRate) / 1e6;
+      min = max = amount;
+    } else if (tokens(raw.cache_creation_input_tokens) && raw.cache_creation_input_tokens <= cache.miss_tokens!) {
+      const write = raw.cache_creation_input_tokens;
+      amount = ((cache.miss_tokens! - write) * inputRate + write * writeRate + cache.hit_tokens! * readRate + out * outputRate) / 1e6;
+      min = max = amount;
+    } else {
+      amount = null;
+      min = (cache.miss_tokens! * inputRate + cache.hit_tokens! * readRate + out * outputRate) / 1e6;
+      max = (cache.miss_tokens! * writeRate + cache.hit_tokens! * readRate + out * outputRate) / 1e6;
+    }
+  } else {
+    amount = null;
+    min = (prompt * readRate + out * outputRate) / 1e6;
+    max = (prompt * writeRate + out * outputRate) / 1e6;
+  }
+  return {
+    currency: "USD", amount, min, max,
+    price_date: "2026-12-14", basis: "reference", source: claudePricingSource,
+  };
+}
+
 function referenceCost(raw: any, provider: any, cache: CacheUsage, measuredAt: Date): ReferenceCost | null {
   if (!object(raw) || !tokens(raw.prompt_tokens) || !tokens(raw.completion_tokens) ||
       !Number.isFinite(measuredAt.getTime())) return null;
+  if (isOfficialClaude(provider)) return claudeReferenceCost(raw, provider.model, cache);
   if ((provider?.protocol ?? "openai-compatible") !== "openai-compatible") return null;
   let endpoint: URL;
   try { endpoint = new URL(provider?.base_url); } catch { return null; }

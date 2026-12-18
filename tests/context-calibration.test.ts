@@ -4,6 +4,7 @@
  */
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Memory } from "../core/memory.ts";
@@ -11,6 +12,13 @@ import { MemoryEngine, estimateTokens } from "../core/memory-engine.ts";
 import { ModelImageInputUnsupportedError } from "../core/model-http.ts";
 import { Sessions } from "../core/session.ts";
 import { promptText } from "../core/tool-content.ts";
+import { pluginOrigin, renderHistory, type HistoryFormat } from "../core/provenance.ts";
+import { historyEntries, historyEntry } from "../core/context-material.ts";
+import { diarySourceRevision } from "../core/memory-diary.ts";
+import { collectTimes } from "../core/time.ts";
+import { persona } from "../core/persona.ts";
+import { prepareSessionBackground } from "../core/session-background.ts";
+import { calibrationKey, captureSample, contextCalibration } from "../core/context-calibration.ts";
 import { temporaryDirectory } from "./temporary-directory.ts";
 
 const id = "one", reserve = 1024;
@@ -76,8 +84,193 @@ async function fixture(t: TestContext, occupied: number, count = 20, size = 1600
     ts: new Date(Date.now() - 86_400_000 + i * 1000).toISOString() });
   const baseline = (await app.status()).context_estimate.total_tokens;
   config.models[0].context_window = Math.ceil(baseline / occupied);
-  return { ...app, config, mock, chat, diary, open };
+  return { ...app, root, config, mock, chat, diary, open, tools };
 }
+
+// Reconstruct a persisted pre-upgrade conversation without making a paid request.
+async function upgradeFixture(t: TestContext, previous: boolean | "hybrid" | "fallback", count = 60, archivedTool = false) {
+  const f = await fixture(t, 0.2, 1);
+  f.config.providers[0].base_url = "https://api.deepseek.com/v1";
+  f.config.models[0].model = "deepseek-flash";
+  f.config.channels.web.permission = previous === false ? "off" : "full";
+  const p = await persona(f.root, f.config, "a");
+  const zone = "Asia/Shanghai", tools = previous === false ? [] : f.tools.list();
+  const format: HistoryFormat = typeof previous === "boolean" ? previous :
+    { hybrid: p.revision, ...(previous === "fallback" ? { quoteAll: true } : {}) };
+  const rows = Array.from({ length: count }, (_, i) => ({
+    session: id, id: "ev_" + i, type: "message", role: i % 2 ? "assistant" : "user", timezone: zone,
+    ts: new Date(Date.UTC(2026, 10, 1, 0, i)).toISOString(), origin: { channel: "web", plugin: "core", platform: "控制台" },
+    channel: "web", peer: id, account: "local", persona_revision: p.revision,
+    text: "上周末我们在湖边拍了几张相片，今天整理相册时我又找到一张特别喜欢的，想放在第一张旁边。".repeat(3),
+  }));
+  if (archivedTool) rows[0].role = "tool";
+  if (previous === "hybrid") for (let i = 1; i < rows.length - 2; i += 2) {
+    Object.assign(rows[i], { channel: "bridge", origin: { channel: "bridge", plugin: "bridge" },
+      account: "bot", peer: "direct:" + "a".repeat(100), delivery_id: "delivery_" + i, delivery_status: "sent" });
+  }
+  const prefix = rows.slice(0, -2), remaining = archivedTool ? prefix.slice(1) : prefix;
+  const entries = archivedTool ? [{ version: 1 as const, id: "archived", scope: "session", session: id,
+    text: "之前的合成资料", source_ids: [rows[0].id], source_revision: diarySourceRevision([rows[0]]),
+    created_at: rows[1].ts, ...collectTimes(undefined, [rows[0]]) }] : [];
+  const material = previous === "hybrid" ? remaining.map((row, i) => ({ ...historyEntry(row), dialogue: "chat",
+    content: (i % 2 ? "【由助手本人发出的历史消息】\n" : "") + row.text })) : historyEntries(remaining, format);
+  const local = estimateTokens(JSON.stringify(renderHistory(material, zone, format))) + 1000;
+  const reported = count === 4600 ? 600_000 : Math.round(local * 0.45);
+  const key = calibrationKey(p.provider, p.revision, "session", zone, "stable", format, tools);
+  const sample = captureSample(key, prefix, rows.at(-2), { entries, remaining, invalid: 0 }, local, reported, format);
+  assert.ok(sample);
+  if (previous === "hybrid") {
+    // The first hybrid release predates delivery route labels and fingerprints.
+    const old = rows.slice(0, -1).map((row, i) => [row.id, { ...historyEntry(row), dialogue: i % 2 ? "sent" : "chat" }]);
+    sample.history = createHash("sha256").update(JSON.stringify(old)).digest("hex");
+  }
+  const [path] = await f.memory.episodePaths(id);
+  Object.assign(rows.at(-1)!, { context_sample: sample });
+  await writeFile(path, rows.map(row => JSON.stringify(row)).join("\n") + "\n");
+  if (archivedTool) await f.engine.commitDiary(id, entries[0]);
+  f.config.models[0].context_window = count === 4600 ? 1_048_576 : Math.round(local * 0.85);
+  return { ...f, reported, key, rows, path, local };
+}
+
+test("DeepSeek upgrade: 4600 messages, 600K measured and >1M local must not block chat or charge a diary", async t => {
+  const f = await upgradeFixture(t, true, 4600);
+  const before = await f.status();
+  t.diagnostic(`estimated input after upgrade: ${before.context_estimate.input_tokens}, old reported input: ${f.reported}`);
+  assert.ok(f.local > before.model.context_window!);
+  near(before.context_estimate.input_tokens, f.reported, 2500);
+  assert.equal(before.context_estimate.calibrated, true);
+  await f.ask("接着聊");
+  assert.equal(f.chat.length, 1);
+  assert.ok(f.chat[0].estimated > before.model.context_window!);
+  assert.equal(f.diary.length, 0);
+  const state = await f.engine.state(id);
+  assert.equal(state.usage.memory.requests, 0);
+  assert.equal(state.daily.reserved, 0);
+  assert.equal(state.diary_job, undefined);
+  assert.equal(state.diaries.length, 0);
+  const stored = await f.memory.readSession(id);
+  assert.equal(stored.length, 4602);
+  assert.notEqual(stored.at(-1).context_sample.key, f.key);
+  near((await f.status()).context_estimate.input_tokens, f.chat[0].measured!);
+});
+
+test("DeepSeek upgrade: an archived tool row does not change the old ordinary layout", async t => {
+  const f = await upgradeFixture(t, false, 60, true);
+  assert.equal((await f.status()).context_estimate.calibrated, true);
+  f.mock.ratio = undefined;
+  await f.ask("接着上次继续");
+  assert.equal(f.diary.length, 0);
+  assert.deepEqual((await f.engine.state(id)).diaries.map(entry => entry.id), ["archived"]);
+});
+
+test("DeepSeek upgrade: new recipient labels count for capacity but do not trigger paid work on their own", async t => {
+  const f = await upgradeFixture(t, "hybrid", 120);
+  const first = (await f.status()).context_estimate;
+  assert.equal(first.calibrated, true);
+  assert.ok(first.input_tokens > f.reported + 3000);
+  f.config.models[0].context_window = Math.round(first.total_tokens / 0.86);
+  f.mock.ratio = undefined;
+  await f.ask("升级后的第一句");
+  assert.equal(f.diary.length, 0);
+  f.mock.ratio = 0.3;
+  await f.ask("更新实测样本");
+  assert.equal(f.diary.length, 0);
+  assert.equal((await f.status()).context_estimate.calibrated, true);
+  const stored = await f.memory.readSession(id);
+  stored[1].peer = "direct:bob";
+  await writeFile(f.path, stored.map(row => JSON.stringify(row)).join("\n") + "\n");
+  assert.notEqual((await f.status()).context_estimate.calibrated, true);
+});
+
+test("DeepSeek upgrade: invalid counters cannot overwrite the verified sample or cause a false diary", async t => {
+  const f = await upgradeFixture(t, true);
+  for (const ratio of [0, 0.15, 3.1]) {
+    f.mock.ratio = ratio;
+    await f.ask("用量异常");
+    assert.equal((await f.memory.readSession(id)).at(-1).context_sample.key, f.key);
+    assert.equal(f.diary.length, 0);
+  }
+  f.mock.ratio = 0.45;
+  await f.ask("恢复用量");
+  assert.notEqual((await f.memory.readSession(id)).at(-1).context_sample.key, f.key);
+});
+
+test("DeepSeek upgrade: disabled diaries stay disabled even when the raw estimate exceeds the window", async t => {
+  const f = await upgradeFixture(t, true);
+  f.config.memory.diary_enabled = false;
+  f.mock.ratio = undefined;
+  await f.ask("保留全文");
+  assert.ok(f.chat[0].estimated > f.config.models[0].context_window);
+  assert.equal(f.diary.length, 0);
+  assert.equal((await f.status()).context_estimate.calibrated, true);
+});
+
+test("DeepSeek upgrade: genuine new text still counts at full cost when the provider omits usage", async t => {
+  const f = await upgradeFixture(t, true, 120);
+  f.mock.ratio = undefined;
+  await f.ask("继续");
+  assert.equal(f.diary.length, 0);
+  const before = (await f.status()).context_estimate.total_tokens;
+  const threshold = f.config.models[0].context_window * 0.8;
+  assert.ok(before < threshold);
+  await f.ask("鲸".repeat(Math.ceil((threshold - before + 600) / 1.5)));
+  assert.ok(f.diary.length > 0);
+});
+
+test("DeepSeek upgrade: recipient overhead alone cannot bypass a hard limit or start a diary", async t => {
+  const f = await upgradeFixture(t, "hybrid", 120);
+  const original = await f.memory.readSession(id);
+  const before = (await f.status()).context_estimate.total_tokens;
+  f.config.models[0].context_window = before - 300;
+  await assert.rejects(f.ask("继续"), /已达到模型容量/);
+  assert.equal(f.chat.length, 0);
+  assert.equal(f.diary.length, 0);
+  assert.equal((await f.engine.state(id)).daily.reserved, 0);
+  // A rejected request still preserves the user's new message, exactly once.
+  const retained = await f.memory.readSession(id);
+  assert.deepEqual(retained.slice(0, -1), original);
+  assert.equal(retained.at(-1).role, "user");
+  assert.equal(retained.at(-1).text, "继续");
+});
+
+test("DeepSeek upgrade: a quoted fallback cannot cross a change to disabled thinking", async t => {
+  const f = await upgradeFixture(t, "fallback");
+  Object.assign(f.config.models[0].parameters, { thinking: { type: "disabled" } });
+  assert.notEqual((await f.status()).context_estimate.calibrated, true);
+});
+
+for (const mode of [false, true, "fallback"] as const) test("DeepSeek upgrade survives missing usage, restart and a genuine trigger: " + mode, async t => {
+  const f = await upgradeFixture(t, mode);
+  f.mock.ratio = undefined;
+  await f.ask("服务暂时漏报用量");
+  const first = (await f.status()).context_estimate;
+  near(first.input_tokens, f.reported, 1800);
+  assert.equal(first.calibrated, true);
+  assert.equal(f.diary.length, 0);
+  await f.sessions.close();
+  const reopened = await f.open();
+  assert.equal((await reopened.status()).context_estimate.calibrated, true);
+  await reopened.ask("漏报仍能继续");
+  assert.equal(f.diary.length, 0);
+  f.mock.ratio = 0.76;
+  await reopened.ask("确实达到阈值");
+  assert.ok(f.chat.at(-1)!.measured! + reserve >= f.config.models[0].context_window * 0.8);
+  assert.ok(f.diary.length > 0);
+});
+
+test("DeepSeek upgrade does not transfer across model, tools or changed history", async t => {
+  const f = await upgradeFixture(t, true);
+  assert.equal((await f.status()).context_estimate.calibrated, true);
+  f.config.models[0].model = "deepseek-v4-pro";
+  assert.notEqual((await f.status()).context_estimate.calibrated, true);
+  f.config.models[0].model = "deepseek-flash";
+  f.config.channels.web.permission = "off";
+  assert.notEqual((await f.status()).context_estimate.calibrated, true);
+  f.config.channels.web.permission = "full";
+  f.rows[0].text = "已修订";
+  await writeFile(f.path, f.rows.map(row => JSON.stringify(row)).join("\n") + "\n");
+  assert.notEqual((await f.status()).context_estimate.calibrated, true);
+});
 
 function near(actual: number, expected: number, tolerance = 500) {
   assert.ok(Math.abs(actual - expected) <= tolerance, `expected ${expected} ± ${tolerance}, got ${actual}`);
@@ -171,9 +364,9 @@ test("an edited history prefix invalidates the measurement even when the row cou
   assert.equal(f.diary.length, 0);
 });
 
-test("missing or implausible latest usage falls back to the local estimate without reviving an older sample", async t => {
+test("implausible latest usage falls back to the local estimate without reviving an older sample", async t => {
   const f = await fixture(t, 0.2);
-  for (const ratio of [undefined, 0, 0.15, 3.1]) {
+  for (const ratio of [0, 0.15, 3.1]) {
     f.mock.ratio = 0.45;
     await f.ask("建立有效样本");
     assert.equal((await f.status()).context_estimate.calibrated, true);
@@ -182,22 +375,104 @@ test("missing or implausible latest usage falls back to the local estimate witho
     const status = await f.status();
     assert.notEqual(status.context_estimate.calibrated, true);
     near(status.context_estimate.input_tokens, f.chat.at(-1)!.estimated);
-    if (ratio === undefined) assert.equal(status.usage, null);
+    f.mock.ratio = undefined;
+    await f.ask("漏报也不能越过已经失效的样本");
+    assert.notEqual((await f.status()).context_estimate.calibrated, true);
   }
   assert.equal(f.diary.length, 0);
 });
 
-test("a new reply without usage also resets the diary trigger to the local estimate", async t => {
+test("missing usage keeps only the verified prefix across restarts and never fabricates billing", async t => {
   const f = await fixture(t, 0.84);
   await f.ask("第一轮有用量");
   assert.equal(f.diary.length, 0);
+  const first = (await f.status()).context_estimate;
   f.mock.ratio = undefined;
   await f.ask("第二轮没有用量");
   const status = await f.status();
   assert.equal(status.usage, null);
-  assert.notEqual(status.context_estimate.calibrated, true);
-  assert.ok(f.diary.length > 0, "the preceding low measurement cannot suppress the fallback trigger");
-  assert.ok(status.context_estimate.percent! <= 50);
+  assert.equal(status.consumption.chat.input_tokens, f.chat[0].measured);
+  assert.equal(status.context_estimate.calibrated, true);
+  near(status.context_estimate.input_tokens, first.input_tokens);
+  const next = await f.open();
+  const extra = "补充".repeat(1300);
+  await next.ask(extra);
+  const later = await next.status();
+  assert.equal(later.usage, null);
+  near(later.context_estimate.input_tokens - first.input_tokens, estimateTokens(extra));
+  assert.equal(f.diary.length, 0);
+  f.mock.ratio = 0.91;
+  await next.ask("新用量确实达到阈值");
+  assert.ok(f.diary.length > 0);
+  assert.ok((await next.status()).context_estimate.percent! <= 50);
+});
+
+test("diary selection never applies a measured ratio to added rows or counts fixed prompt as history", () => {
+  const original = { id: "u", role: "user", text: "旧对话".repeat(50), ts: "2026-12-17T00:00:00Z" };
+  const diary = { entries: [], invalid: 0, remaining: [original] };
+  const sample = captureSample("key", [], original, diary, 20000, 8000);
+  const rows = [original, { id: "a", role: "assistant", text: "回复", context_sample: sample }];
+  const cal = contextCalibration("key", rows, { ...diary, remaining: rows }, "Asia/Shanghai", false)!;
+  assert.equal(cal.input(90000), 78000);
+  assert.equal(cal.history(100), 40);
+  assert.equal(cal.history(90000) - cal.history(1000), 89000);
+});
+
+test("new material can cross the diary threshold even while usage is unavailable", async t => {
+  const f = await fixture(t, 0.84);
+  await f.ask("取得样本");
+  f.mock.ratio = undefined;
+  await f.ask("新增".repeat(4900));
+  await f.ask("新增".repeat(4500));
+  assert.ok(f.diary.length > 0);
+});
+
+test("missing usage without a matching sample still falls back to local estimation", async t => {
+  const f = await fixture(t, 0.84);
+  f.mock.ratio = undefined;
+  await f.ask("从未获得输入用量");
+  assert.equal((await f.status()).usage, null);
+  assert.ok(f.diary.length > 0);
+});
+
+for (const permission of ["off", "full"] as const) test("temporary plugin input cannot initiate a diary or replace a verified sample: " + permission, async t => {
+  const f = await fixture(t, 0.84, 10);
+  await f.ask("普通对话校准");
+  const before = (await f.status()).context_estimate;
+  f.mock.ratio = 0.97;
+  const route = { channel: "plugin", account: "probe", peer: id, persona: "a", permission,
+    origin: pluginOrigin("probe", { platform: "probe", action: "核对" }) };
+  await f.sessions.chat(id, "临时材料", () => {}, undefined, undefined, route, true);
+  await f.sessions.diaries.wait(id);
+  const after = await f.status();
+  assert.equal(f.diary.length, 0);
+  assert.equal(after.usage.input_tokens, f.chat[1].measured);
+  assert.equal(after.context_estimate.calibrated, true);
+  near(after.context_estimate.input_tokens, before.input_tokens);
+  if (permission === "off") {
+    await f.sessions.chat(id, "附加".repeat(5100), () => {}, undefined, undefined, route, true);
+    await assert.rejects(f.sessions.chat(id, "溢出".repeat(7900), () => {}, undefined, undefined, route, true), /已达到模型容量/);
+  }
+  await f.sessions.diaries.wait(id);
+  assert.equal(f.diary.length, 0);
+  f.config.models[0].model = "changed";
+  assert.notEqual((await f.status()).context_estimate.calibrated, true);
+});
+
+for (const permission of ["off", "full"]) test("plugin background uses the same preview and request calibration: " + permission, async t => {
+  const f = await fixture(t, 0.84);
+  f.config.channels.web.permission = permission;
+  f.config.models[0].model = "deepseek-flash";
+  await f.ask("普通轮次");
+  await f.memory.appendContext(prepareSessionBackground("probe", {
+    sessionId: id, persona: "a", key: "game", parts: ["此前的一局游戏"],
+  }), { persona_id: "a", persona_name: "甲", persona_revision: "original" }, () => {});
+  assert.equal((await f.status()).context_estimate.calibrated, true);
+  await f.ask("继续");
+  const after = await f.status();
+  assert.equal(after.context_estimate.calibrated, true);
+  near(after.context_estimate.input_tokens, f.chat[1].measured!);
+  assert.equal(f.diary.length, 0);
 });
 
 test("one-off image usage cannot replace a safe text measurement or trigger a paid diary", async t => {

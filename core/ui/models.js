@@ -89,7 +89,7 @@ const templates = [
     protocol: "openai-compatible",
     base_url: "https://api.anthropic.com/v1",
     example: "claude-sonnet-4-6",
-    note: "使用 Claude Console 的工作区 API Key。Claude 的 OpenAI 兼容接口不支持提示缓存。",
+    note: "使用 Claude Console 的工作区 API Key。对话会自动改用 Claude 原生 Messages 接口并开启提示缓存；配置 thinking、temperature 等原生未适配参数时回退兼容接口（无缓存）。",
     mark: "C",
   },
   {
@@ -170,6 +170,24 @@ function inferTemplate(provider, type) {
     if (["localhost", "127.0.0.1", "::1"].includes(h)) return "local";
   } catch {}
   return "custom";
+}
+const claudeNativeParams = new Set(["max_tokens", "max_completion_tokens", "stop"]);
+function isOfficialClaudeModel(provider, model) {
+  return Boolean(provider && inferTemplate(provider, model?.type || "chat") === "claude" &&
+    typeof model?.model === "string" && /^claude-\S+$/.test(model.model));
+}
+function claudeNativeParamIssue(parameters) {
+  if (!parameters || typeof parameters !== "object" || Array.isArray(parameters)) return "parameters";
+  for (const [key, value] of Object.entries(parameters)) {
+    if (value !== undefined && !claudeNativeParams.has(key)) return key;
+  }
+  const positiveInt = (v) => typeof v === "number" && Number.isSafeInteger(v) && v > 0;
+  if (parameters.max_tokens !== undefined && !positiveInt(parameters.max_tokens)) return "max_tokens";
+  if (parameters.max_completion_tokens !== undefined && !positiveInt(parameters.max_completion_tokens)) return "max_completion_tokens";
+  if (parameters.stop !== undefined && typeof parameters.stop !== "string" &&
+      !(Array.isArray(parameters.stop) && parameters.stop.every((item) => typeof item === "string")))
+    return "stop";
+  return null;
 }
 function draftFor(app, model, repair = false) {
   const p =
@@ -366,11 +384,24 @@ function cachePanelBody(app, d) {
   const hint = dirty ? "请先保存或放弃当前修改，再检查已保存的模型。"
     : d.revision !== app.state.config.revision ? "配置已经变化，请刷新页面后重新检查。"
     : !enabled ? "请先启用并保存此模型和服务连接。" : "免费查看本机聊天记录，不调用模型，也不更改设置。";
+  let cacheIntro = "聊天时，之前的对话会随新消息一起发送。有些服务商会对重复的开头少收费。把历史放在前面、每轮变化的时间放在后面，可能省下这部分输入费用。";
+  if (provider && inferTemplate(provider, saved.type) === "claude") {
+    if (!isOfficialClaudeModel(provider, saved)) {
+      cacheIntro = "当前模型 ID 不是以 claude- 开头，实际请求会使用 OpenAI 兼容接口和标准布局（不支持提示缓存）。";
+    } else {
+      const issue = claudeNativeParamIssue(saved.parameters || {});
+      if (!issue) {
+        cacheIntro = "Claude 官方连接会自动使用原生接口和内置稳定前缀开启提示缓存（默认 5 分钟）。此处可查看本机已有的用量记录。";
+      } else if (issue === "cache_control") {
+        cacheIntro = "当前模型的高级参数包含 cache_control；Claude 官方连接暂不支持自定义缓存控制（如 1 小时 TTL），请求将被拒绝。移除 cache_control 后会自动使用默认 5 分钟原生缓存。";
+      } else {
+        cacheIntro = `当前模型配置了 Claude 原生接口暂未适配的参数（${e(issue)}），实际请求会回退到 OpenAI 兼容接口并使用标准布局（不支持提示缓存）。`;
+      }
+    }
+  }
   return `<div class="settings-section-title"><h3>提示缓存</h3><button type="button" class="btn small" data-cache-action="inspect" ${locked || state.busy ? "disabled" : ""}>检查缓存效果</button></div>
     <p class="hint" data-cache-hint>${hint}</p>
-    <p>${provider && inferTemplate(provider, saved.type) === "claude"
-      ? "此处可查看本机已有的用量记录。Claude 原生提示缓存需要使用原生接口。"
-      : "聊天时，之前的对话会随新消息一起发送。有些服务商会对重复的开头少收费。把历史放在前面、每轮变化的时间放在后面，可能省下这部分输入费用。"}</p>
+    <p>${cacheIntro}</p>
     <p>已保存的连接和模型 · ${e(provider?.name || saved.provider)} / ${e(saved.name)}（${e(saved.model)}）</p>
     <div data-cache-details ${locked || state.busy ? "hidden" : ""}>${cacheDetails(state.report, state.result)}</div>
     <p class="connection-result ${state.error ? "error" : ""}" role="status">${e(state.error || state.busy || "")}</p>

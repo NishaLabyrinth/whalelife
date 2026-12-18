@@ -8,8 +8,8 @@
 
 | 插件 | 版本 | 程序文件数 | 此版验证的必需插件 |
 | --- | --- | ---: | --- |
-| QQ | 0.29.0 | Windows x64 为 2925，Linux x64 和 ARM64 各 823 | — |
-| QQ 空间 | 0.5.2 | 136 | QQ 0.22.0、0.23.0、0.24.0、0.25.0、0.26.0、0.26.1、0.27.0、0.27.1、0.28.0、0.29.0（最低 0.22.0） |
+| QQ | 0.30.0 | Windows x64 为 2925，Linux x64 和 ARM64 各 823 | — |
+| QQ 空间 | 0.5.2 | 136 | QQ 0.22.0、0.23.0、0.24.0、0.25.0、0.26.0、0.26.1、0.27.0、0.27.1、0.28.0、0.29.0、0.30.0（最低 0.22.0） |
 | 自主性 | 0.6.3 | 16 | — |
 | 图库 | 0.1.4 | 382 | — |
 | 网上冲浪 | 0.1.2 | 1239 | — |
@@ -91,7 +91,7 @@ Linux 外接模式需要用户自行提供 OneBot v11 正向 WebSocket 服务，
 
 ### QQ 桌面组件
 
-QQ 0.22.0、0.23.0、0.24.0、0.25.0、0.26.0、0.26.1、0.27.0、0.27.1、0.28.0 和 0.29.0 桌面版使用相同的 NapCat 4.18.41 Shell、Framework 和 Frida 17.24.0 原生绑定。维护者可以使用插件作者 v0.19.3 Release 已提供的同版本原包，两项资产的 GitHub 摘要与当前 `engine.lock.json`、`desktop-engine.lock.json` 一致。第三方使用和再分发条件见插件的 `THIRD_PARTY_NOTICES.md` 与 NapCat 原许可证。[Shell 原包](https://github.com/iinukami/whalelife-plugin-qq/releases/download/v0.19.3/NapCat.Shell.Windows.Node.zip) · [Framework 原包](https://github.com/iinukami/whalelife-plugin-qq/releases/download/v0.19.3/NapCat.Framework.zip)
+QQ 0.22.0、0.23.0、0.24.0、0.25.0、0.26.0、0.26.1、0.27.0、0.27.1、0.28.0、0.29.0 和 0.30.0 桌面版使用相同的 NapCat 4.18.41 Shell、Framework 和 Frida 17.24.0 原生绑定。维护者可以使用插件作者 v0.19.3 Release 已提供的同版本原包，两项资产的 GitHub 摘要与当前 `engine.lock.json`、`desktop-engine.lock.json` 一致。第三方使用和再分发条件见插件的 `THIRD_PARTY_NOTICES.md` 与 NapCat 原许可证。[Shell 原包](https://github.com/iinukami/whalelife-plugin-qq/releases/download/v0.19.3/NapCat.Shell.Windows.Node.zip) · [Framework 原包](https://github.com/iinukami/whalelife-plugin-qq/releases/download/v0.19.3/NapCat.Framework.zip)
 
 0.23.0 保留了本次桌面构建中的文件换行。QQ 主程序和随包的图库入口均已从对应提交独立编译并逐字节比对。需要相同缓存字节时可直接使用本版商店附件。[QQ v0.23.0](https://github.com/iinukami/whalelife-plugin-qq/releases/tag/v0.23.0)
 
@@ -193,6 +193,8 @@ QQ 0.26.0 的最低宿主为 0.1.3。使用同一份主程序，在宿主 0.1.3 
 完整包为 235,691,100 字节（2,925 个文件），SHA-256 为 `12d6d474be5ae5a67a2d4447ee265e529339fb18fbe5b6c68c02afabff08b87f`，已从公开 GitHub Release 匿名下载复验。1,766 个桌面运行组件文件与 0.27.0 逐字节一致。
 
 ## 2026-12-14 更新验证
+
+[QQ 0.30.0](https://github.com/iinukami/whalelife-plugin-qq/releases/tag/v0.30.0)（[源码](https://github.com/iinukami/whalelife-plugin-qq/tree/2c6c16c303240f146ae2dc84af2606c5c6ef39a4)）沿用 0.29.0 的平台和接入方式，最低实测宿主仍为 0.1.3。白名单好友的 MP4、WebM 私聊视频可交给「视听理解」分析。此功能需要宿主支持可选服务，视听理解和图库都不是 QQ 的必装依赖。Windows x64 完整包已在宿主 0.1.26 上验证从 0.29.0 原地更新、重启以及视听理解独立停启。Linux x64、ARM64 继续使用外接 OneBot v11 服务。
 
 QQ 0.28.0（提交 `83aca6c2205b3117155a64f1d38e03f3964c7b69`）保留 Windows x64 最低宿主 0.1.3。完整包为 235,684,467 字节，2,925 个文件，SHA-256 为 `9fcf556bff491a189166127dda477984ce39cee0a975704b7068f61c21dd4c2c`。已核对公开附件，桌面运行组件与上版一致。隔离验证了 0.27.1 原地更新、空缓存安装、停用时更新，以及 QQ 空间 0.5.2、群聊 0.6.10 和独立图库的兼容性。私聊、群查询与表情设置使用模拟服务验证。
 

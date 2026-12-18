@@ -7,12 +7,12 @@ import { setImmediate as yieldTurn } from "node:timers/promises";
 import { estimateTokens, remainingMemoryTokens, type MemoryEngine } from "./memory-engine.ts";
 import { planDiaryBatch, writeDiary, type DiaryContext } from "./memory-diary.ts";
 import type { DiaryJob } from "./memory-diary-state.ts";
-import { historyEntry } from "./context-material.ts";
-import { renderHistory } from "./provenance.ts";
+import { historyEntries } from "./context-material.ts";
+import { renderHistory, type HistoryFormat } from "./provenance.ts";
 import type { ContextPolicy } from "./session-context.ts";
 
 type Snapshot = {
-  diary: DiaryContext; scope: string; zone: string; reference: boolean;
+  diary: DiaryContext; scope: string; zone: string; reference: HistoryFormat;
   policy: ContextPolicy; state: Awaited<ReturnType<MemoryEngine["state"]>>;
   provider: any; limit: number | null; total: number; reserve: number; fixed: number;
   historyCost?: (local: number) => number;
@@ -140,7 +140,7 @@ export class DiaryRunner {
           remaining: available, reduction: total - target, reasoningLanguage: provider.reasoning_language,
           maxInputTokens: job.maxInputTokens,
           cost: rows => {
-            const local = estimateTokens(JSON.stringify(renderHistory(rows.map(historyEntry), zone, reference)));
+            const local = estimateTokens(JSON.stringify(renderHistory(historyEntries(rows, reference), zone, reference)));
             return snapshot.historyCost?.(local) ?? local;
           } });
         if (!batch.rows.length) {

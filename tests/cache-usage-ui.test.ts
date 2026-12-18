@@ -154,3 +154,22 @@ test("cache reporting is independent of context capacity and reference metadata 
     assert.doesNotMatch(label(rendered), /缓存|价格|估算¥/);
   }
 });
+
+test("USD reference costs render with dollar signs and omit DeepSeek time-of-day periods", () => {
+  const value = context();
+  value.usage.cost = {
+    currency: "USD",
+    amount: 0.0185022,
+    min: 0.0185022,
+    max: 0.0185022,
+    price_date: "2026-12-14",
+    basis: "reference",
+  };
+  const compact = renderContextMeter(value, true);
+  const full = renderContextMeter(value);
+  assert.ok(label(compact).endsWith("估算$0.018502"));
+  assert.match(full, /参考费用：\$0\.018502；参考价日期 2026-12-14。/);
+  for (const html of [compact, full]) {
+    assert.doesNotMatch(html, /低峰时段|高峰|undefined/);
+  }
+});

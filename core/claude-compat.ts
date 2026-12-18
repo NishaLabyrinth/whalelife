@@ -17,9 +17,10 @@ export function isOfficialClaude(provider?: ClaudeConnection): boolean {
   return typeof provider?.model === "string" && /^claude-\S+$/.test(provider.model) && isOfficialClaudeEndpoint(provider);
 }
 
-// The native Models API uses the existing bearer token and a version header.
-// Chat completions stay on the OpenAI compatibility layer with its standard stream and tools.
+// The native Models and Messages APIs use the existing bearer token and a version header.
 // https://platform.claude.com/docs/en/api/models/list
 export function claudeModelListHeaders(provider: ClaudeConnection, endpoint: string): Record<string, string> {
-  return endpoint === "/models" && isOfficialClaudeEndpoint(provider) ? { "anthropic-version": "2026-10-21" } : {};
+  return (endpoint === "/models" || endpoint === "/messages") && isOfficialClaudeEndpoint(provider)
+    ? { "anthropic-version": "2026-10-21" }
+    : {};
 }

@@ -2,10 +2,10 @@
   "official": [
     {
       "id": "qq",
-      "version": "0.29.0",
+      "version": "0.30.0",
       "name": "QQ",
       "author": "iinukami 和贡献者",
-      "description": "与白名单好友收发 QQ 私聊。Windows x64 支持桌面接入，Linux x64 和 ARM64 需自备 OneBot v11 正向 WebSocket 服务。",
+      "description": "与白名单好友收发 QQ 私聊，启用「视听理解」后可识别视频。Windows x64 支持桌面接入，Linux x64 和 ARM64 需自备 OneBot v11 正向 WebSocket 服务。",
       "repository": "https://github.com/iinukami/whalelife-plugin-qq",
       "installation": "https://github.com/iinukami/whalelife-plugin-qq/blob/main/README.md",
       "feedback": "https://github.com/iinukami/whalelife-plugin-qq/issues",
