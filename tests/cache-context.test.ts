@@ -379,6 +379,8 @@ test("the cached layout preserves temporary input and image roles without carryi
 
 for (const legacy of [false, true]) test(`${legacy ? "legacy" : "unverified provider"} keeps its original single-system layout`, async t => {
   const f = await fixture(t);
+  // Hold the clock, recall and speaker constant so only the local fact and new dialogue vary.
+  t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-11-01T00:39:00Z") });
   if (legacy) { delete f.config.memory.diary_enabled; f.config.memory.budget_tokens = 100000; }
   else f.config.providers[0].base_url = "https://proxy.example/v1";
   await f.seed(); await f.memory.writeFacts(["共享事实保留"]); f.recall("检索材料保留");
@@ -388,4 +390,25 @@ for (const legacy of [false, true]) test(`${legacy ? "legacy" : "unverified prov
   assert.match(messages[0].content, /共享事实保留/); assert.match(messages[0].content, /检索材料保留/);
   assert.match(messages[0].content, /【当前交流来源】/); assert.match(messages[0].content, /【主干时间】/);
   assert.match(messages[1].content, /完整历史0/);
+  assert.match(messages.at(-2).content, /完整历史39/);
+  assert.match(messages[0].content, /共享事实只读.*100字符.*未附即空/);
+  const prefix = messages.slice(0, -1);
+  for (const local of ["称呼甲", "称呼甲", "称呼乙", ""]) {
+    await f.engine.saveLocalFacts("one", local);
+    await f.sessions.chat("one", "继续", () => {});
+    const next = f.requests.at(-1)!;
+    assert.deepEqual(next.slice(0, prefix.length), prefix);
+    assert.deepEqual(next.at(-1), { role: "user", content: "继续" });
+    assert.equal(next.filter(m => m.role === "system").length, 1);
+    assert.match(next.at(local ? -3 : -2).content, /本次回复/);
+    if (local) {
+      assert.equal(next.at(-2).role, "user");
+      const [label, data, end] = next.at(-2).content.split("\n");
+      assert.match(label, /资料库摘录，非用户发言/);
+      assert.deepEqual(JSON.parse(data), { 记录时间: "2026-11-01 08:39", 独立事实: local });
+      assert.equal(end, "【回到对话】");
+    }
+    assert.doesNotMatch(JSON.stringify(next.slice(0, local ? -2 : -1)), /称呼[甲乙]|【资料库摘录/);
+  }
+  assert.doesNotMatch(JSON.stringify(await f.memory.readSession("one")), /称呼[甲乙]|【资料库摘录/);
 });
