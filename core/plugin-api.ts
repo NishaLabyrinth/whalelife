@@ -127,6 +127,16 @@ export interface ModelUsage {
   total_tokens?: number;
   [field: string]: unknown;
 }
+/** One completed model request. Missing measurements stay null, including tool-only first text. */
+export interface InferencePerformance {
+  input_tokens: number | null;
+  cached_tokens: number | null;
+  reused_tokens: number | null;
+  processed_tokens: number | null;
+  prefill_ms: number | null;
+  first_text_ms: number | null;
+  total_ms: number | null;
+}
 export interface ChatOptions {
   model: string;
   messages: ChatMessage[];
@@ -134,6 +144,8 @@ export interface ChatOptions {
   max_tokens?: number;
   signal?: AbortSignal;
   onChunk?: (text: string) => void;
+  /** Local observation only. Does not change request parameters or enable prompt capture. */
+  includePerformance?: boolean;
 }
 export interface ChatReply {
   text: string;
@@ -142,11 +154,27 @@ export interface ChatReply {
   finish_reason?: string;
   toolCalls: ({ id: string; name: string; arguments: string } & ToolProtocolExtras)[];
   usage?: ModelUsage;
+  performance?: InferencePerformance;
 }
 export interface LLMAPI { chat(options: ChatOptions): Promise<ChatReply>; }
 
 export type PersonaChoice = { id: string; name: string; model: string | null };
-export interface PersonasAPI { list(): PersonaChoice[]; }
+export type PersonaTransferFile = { filename: string; bytes: Uint8Array };
+export type PersonaDraft = { name: string; prompt: string };
+/** A file adapter, not a grant. Only the host console can start a transfer. */
+export interface PersonaTransferAdapter {
+  /** Parse only the file the user chose to share. Do not execute card content. */
+  parse?(file: PersonaTransferFile): PersonaDraft | Promise<PersonaDraft>;
+  /** Only the individually approved fields are present. */
+  serialize?(fields: Partial<PersonaDraft>): PersonaTransferFile | Promise<PersonaTransferFile>;
+  /** Successful creation only. No user edits, persona ID or history are returned. */
+  onImported?(): void | Promise<void>;
+}
+export interface PersonasAPI {
+  list(): PersonaChoice[];
+  /** Optional on older hosts. One adapter per plugin instance. */
+  registerTransfer?(adapter: PersonaTransferAdapter): () => void;
+}
 export type SessionRun = {
   sessionId?: string; persona?: string; text: string; permission?: Permission;
   origin?: OriginDetails; signal?: AbortSignal; onChunk?: (text: string) => void;
@@ -226,6 +254,8 @@ export interface RequestUsage {
   context_scope?: "isolated" | "task";
 }
 export interface SessionContext {
+  /** Last reply's final request, if still available in this host process. */
+  performance?: InferencePerformance;
   context_estimate?: { input_tokens: number; reserved_output_tokens: number; total_tokens: number;
     percent: number | null; source: "estimate"; calibrated?: boolean };
   diary?: { count: number; covered_messages: number; remaining_messages: number; chars: number;

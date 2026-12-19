@@ -8,11 +8,46 @@ const currencies = Intl.supportedValuesOf?.("currency");
 const diaryEnabled = (policy = {}) => policy.diary_enabled ?? policy.memory_mode === "diary";
 export const DEFAULT_DIARY_LIMIT = 500_000;
 const percentage = (value, limit) => limit > 0 && Number.isFinite(value) ? value.toFixed(2) + "%" : null;
-function requestMetrics(usage) {
-  const cache = usage?.cache, cost = usage?.cost;
+const validCount = value => Number.isSafeInteger(value) && value >= 0;
+const tokens = value => validCount(value) ? number(value) + " tokens" : "未报告";
+const milliseconds = value => !Number.isFinite(value) || value < 0 || value > Number.MAX_SAFE_INTEGER
+  ? "未报告" : value > 0 && value < 0.001 ? "<0.001 ms" : number(value) + " ms";
+
+function inferenceMetrics(performance, compact) {
+  if (!performance || typeof performance !== "object" || Array.isArray(performance)) return "";
+  // API cache accounting and engine work need not use the same counters.
+  const counts = [
+    ["接口输入", tokens(performance.input_tokens)],
+    ["接口缓存命中", tokens(performance.cached_tokens)],
+    ["后端实际复用", tokens(performance.reused_tokens)],
+    ["后端重新处理", tokens(performance.processed_tokens)],
+  ];
+  const times = [
+    ["输入预处理", milliseconds(performance.prefill_ms)],
+    ["首段正文", milliseconds(performance.first_text_ms)],
+    ["请求总耗时", milliseconds(performance.total_ms)],
+  ];
+  if (compact) return "\n" + [...counts.slice(2), ...times].map(pair => pair.join(" ")).join(" · ");
+  const group = rows => `<dl>${rows.map(([label, value]) =>
+    `<div><dt>${label}</dt><dd>${e(value)}</dd></div>`).join("")}</dl>`;
+  return `<details class="inference-metrics"><summary>最近一次请求的性能诊断</summary>
+    ${group(times)}${group(counts)}
+    <p>首段正文从发出请求计时，直到收到第一段非空回答。正文不含思考片段和工具调用。仅统计单次模型请求，不含同轮其他请求和页面渲染。</p>
+    <p>输入预处理、实际复用和重新处理由后端报告。未报告的数值不会从缓存命中率推算。</p></details>`;
+}
+
+function requestMetrics(usage, performance) {
+  let cache = usage?.cache;
+  const cost = usage?.cost;
+  // The final usage snapshot may omit counters sent in earlier SSE events.
+  // Only fill an empty display from a matching API pair, never from engine work.
+  const input = performance?.input_tokens, cached = performance?.cached_tokens;
+  if (cache?.hit_tokens == null && cache?.miss_tokens == null && cache?.hit_percent == null &&
+      validCount(input) && validCount(cached) && cached <= input &&
+      (usage?.input_tokens == null || usage.input_tokens === input))
+    cache = { hit_tokens: cached, miss_tokens: input - cached, hit_percent: input ? cached / input * 100 : null };
   const cachePercent = Number.isFinite(cache?.hit_percent) && cache.hit_percent >= 0 && cache.hit_percent <= 100
     ? cache.hit_percent.toLocaleString("zh-CN", { maximumFractionDigits: 2 }) + "%" : null;
-  const tokens = value => Number.isSafeInteger(value) && value >= 0 ? number(value) + " tokens" : "未报告";
   const cacheDetail = `最近一次请求缓存：命中 ${tokens(cache?.hit_tokens)}；未命中 ${tokens(cache?.miss_tokens)}；命中率 ${cachePercent || "未报告"}。`;
   const validMoney = value => Number.isFinite(value) && value >= 0;
   const reported = usage?.reported_cost;
@@ -42,9 +77,11 @@ export function renderContextMeter(value, compact = false) {
     source = calibrated ? "实测校准" : estimate ? "当前估算" : "最近实测";
   const projection = estimate && `${calibrated ? "预计输入" : "当前估算：输入"} ${number(estimate.input_tokens)} + 预留输出 ${number(estimate.reserved_output_tokens)}`;
   const basis = calibrated ? "以上次实测输入校准普通文本对话，新增消息和其他变化按估算计入。工具续轮、图片和临时资料不用于校准。" : "";
-  const metrics = requestMetrics(usage);
+  const metrics = requestMetrics(usage, value?.performance);
+  const performance = inferenceMetrics(value?.error ? null : value?.performance, compact);
   const measured = usage
     ? `最近请求实测：输入 ${number(usage.input_tokens)} + 输出 ${number(usage.output_tokens)} = ${number(usage.used_tokens)} tokens；${new Date(usage.measured_at).toLocaleString()}${usage.settings_changed ? "；设置已变更" : ""}`
+    : performance ? "最近一次请求未提供完整的 token 用量。"
     : calibrated ? "最近请求的实测明细暂不可用。"
     : "尚无此模型和人格的实测记录；下一次对话后显示服务返回的 token 用量。";
   if (compact) {
@@ -56,11 +93,11 @@ export function renderContextMeter(value, compact = false) {
     const detail = estimate
       ? `${projection} tokens。${basis}${measured}`
       : `${measured}${usage && percent ? `；${number(usage.used_tokens)} / ${number(limit)} tokens · ${percent}` : ""}`;
-    return `<div class="chat-context-compact"><span title="${e(`${detail} ${metrics.cacheDetail}${metrics.costDetail}${metrics.scope}`)}">${e(label)}</span>${value && !value.error && !limit ? '<a href="#models">填写模型容量</a>' : '<a href="#memory">会话与上下文设置</a>'}</div>`;
+    return `<div class="chat-context-compact"><span title="${e(`${detail} ${metrics.cacheDetail}${metrics.costDetail}${metrics.scope}${performance}`)}">${e(label)}</span>${value && !value.error && !limit ? '<a href="#models">填写模型容量</a>' : '<a href="#memory">会话与上下文设置</a>'}</div>`;
   }
   if (!value) return '<p class="muted">正在读取上下文统计…</p>';
   if (value.error) return `<p class="muted">${e(value.error)}</p>`;
-  return `<div class="context-meter"><div class="row"><strong>${percent || (limit ? "暂无占用统计" : "上下文容量未知")} · ${source}</strong><div class="spacer"></div><span>${e(value.model?.name || "当前模型")} · ${limit ? number(limit) + " tokens" : "上限未提供"}</span></div>${percent ? `<progress max="100" value="${Math.max(0, Math.min(100, estimate ? estimate.percent : usage.percent))}" aria-label="上下文${source}占用">${percent}</progress>` : ""}${estimate ? `<p>${projection} = ${number(estimate.total_tokens)} tokens。${basis || "包含已保存上下文；新输入与工具结果会继续增加占用。"}</p>` : ""}<p>${e(measured)}${!limit ? ' <a href="#models">填写模型上下文上限</a>后才能计算占比和判断压缩时机。' : ""}</p><p>${e(metrics.cacheDetail)} ${e(metrics.costDetail)}</p><p>${e(metrics.scope)}</p></div>`;
+  return `<div class="context-meter"><div class="row"><strong>${percent || (limit ? "暂无占用统计" : "上下文容量未知")} · ${source}</strong><div class="spacer"></div><span>${e(value.model?.name || "当前模型")} · ${limit ? number(limit) + " tokens" : "上限未提供"}</span></div>${percent ? `<progress max="100" value="${Math.max(0, Math.min(100, estimate ? estimate.percent : usage.percent))}" aria-label="上下文${source}占用">${percent}</progress>` : ""}${estimate ? `<p>${projection} = ${number(estimate.total_tokens)} tokens。${basis || "包含已保存上下文；新输入与工具结果会继续增加占用。"}</p>` : ""}<p>${e(measured)}${!limit ? ' <a href="#models">填写模型上下文上限</a>后才能计算占比和判断压缩时机。' : ""}</p><p>${e(metrics.cacheDetail)} ${e(metrics.costDetail)}</p><p>${e(metrics.scope)}</p>${performance}</div>`;
 }
 function renderDiarySettings(p, diary) {
   const first = diary?.budget_choice_required === true;

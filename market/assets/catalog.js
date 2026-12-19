@@ -7,10 +7,10 @@ window.WHALELIFE_CATALOG = {
   "official": [
     {
       "id": "qq",
-      "version": "0.30.0",
+      "version": "0.31.0",
       "name": "QQ",
       "author": "iinukami 和贡献者",
-      "description": "与白名单好友收发 QQ 私聊，启用「视听理解」后可识别视频。Windows x64 支持桌面接入，Linux x64 和 ARM64 需自备 OneBot v11 正向 WebSocket 服务。",
+      "description": "与白名单好友收发 QQ 私聊，视频识别跟随「视听理解」的采样设置。Windows x64 支持桌面接入，Linux x64 和 ARM64 需自备 OneBot v11 正向 WebSocket 服务。",
       "repository": "https://github.com/iinukami/whalelife-plugin-qq",
       "installation": "https://github.com/iinukami/whalelife-plugin-qq/blob/main/README.md",
       "feedback": "https://github.com/iinukami/whalelife-plugin-qq/issues",
@@ -77,10 +77,10 @@ window.WHALELIFE_CATALOG = {
     },
     {
       "id": "vision",
-      "version": "0.5.0",
+      "version": "0.6.0",
       "name": "视听理解",
       "author": "iinukami 和贡献者",
-      "description": "从图片、视频片段和音频提取画面与声音信息，供伙伴理解和讨论。",
+      "description": "理解图片、视频和音频。视频可智能选帧或按间隔采样，支持调整帧数和分析时长。",
       "repository": "https://github.com/iinukami/whalelife-plugin-vision",
       "installation": "https://github.com/iinukami/whalelife-plugin-vision/blob/main/README.md#开发验证和发行",
       "feedback": "https://github.com/iinukami/whalelife-plugin-vision/issues",
@@ -448,17 +448,62 @@ window.WHALELIFE_CATALOG = {
     },
     {
       "id": "thinking-space",
-      "version": "0.6.9",
+      "version": "0.6.10",
       "name": "思维空间",
       "author": "SSSSmallSlimeSmile",
       "description": "把多个插件的工具组合成可重复运行的技能，在技能库或画布中编辑和试跑。",
       "repository": "https://github.com/SSSSmallSlimeSmile/WhaleLife-thinking-space",
-      "installation": "https://github.com/SSSSmallSlimeSmile/WhaleLife-thinking-space/blob/224b88970ad16bf83d71dba175b0d772014a5148/README.md#装",
+      "installation": "https://github.com/SSSSmallSlimeSmile/WhaleLife-thinking-space/blob/e6d706dcdf4ed1a0e5484f0be60fc5c9c361e200/README.md#装",
       "feedback": "https://github.com/SSSSmallSlimeSmile/WhaleLife-thinking-space/issues",
       "dependencies": [],
       "collected": "2026-11-21",
       "stars": 0,
       "verifiedReleases": [
+        {
+          "version": "0.6.10",
+          "hostRange": "0.1.3",
+          "platform": "win32",
+          "arch": "x64",
+          "assetUrl": "https://github.com/SSSSmallSlimeSmile/WhaleLife-thinking-space/releases/download/v0.6.10/thinking-space-0.6.10.wlpkg.gz",
+          "sizeBytes": 336409,
+          "sha256": "9bc67d8d5d478a00f97108e0a9ca44170663079baa32bcc338641fb83d94f28d",
+          "dependencies": {},
+          "bundledPluginIds": [
+            "thinking-space/canvas",
+            "thinking-space/comfy-bridge",
+            "thinking-space/shells"
+          ]
+        },
+        {
+          "version": "0.6.10",
+          "hostRange": "0.1.19",
+          "platform": "linux",
+          "arch": "x64",
+          "assetUrl": "https://github.com/SSSSmallSlimeSmile/WhaleLife-thinking-space/releases/download/v0.6.10/thinking-space-0.6.10.wlpkg.gz",
+          "sizeBytes": 336409,
+          "sha256": "9bc67d8d5d478a00f97108e0a9ca44170663079baa32bcc338641fb83d94f28d",
+          "dependencies": {},
+          "bundledPluginIds": [
+            "thinking-space/canvas",
+            "thinking-space/comfy-bridge",
+            "thinking-space/shells"
+          ]
+        },
+        {
+          "version": "0.6.10",
+          "hostRange": "0.1.19",
+          "platform": "linux",
+          "arch": "arm64",
+          "assetUrl": "https://github.com/SSSSmallSlimeSmile/WhaleLife-thinking-space/releases/download/v0.6.10/thinking-space-0.6.10.wlpkg.gz",
+          "sizeBytes": 336409,
+          "sha256": "9bc67d8d5d478a00f97108e0a9ca44170663079baa32bcc338641fb83d94f28d",
+          "dependencies": {},
+          "bundledPluginIds": [
+            "thinking-space/canvas",
+            "thinking-space/comfy-bridge",
+            "thinking-space/shells"
+          ]
+        },
         {
           "version": "0.6.9",
           "hostRange": "0.1.3",
@@ -651,6 +696,32 @@ window.WHALELIFE_CATALOG = {
           "assetUrl": "https://github.com/FelixTaXk/whalelife-community-qq-group/releases/download/v0.6.10/qq-group-0.6.10-win32-x64.wlpkg.gz",
           "sha256": "4d298a9a1f637ee4c564e5a93afd4258a0e226af6fb27e85fbe4f396277fae5b",
           "sizeBytes": 49302
+        },
+        {
+          "version": "0.6.10",
+          "arch": "x64",
+          "platform": "linux",
+          "hostRange": "0.1.27",
+          "dependencies": {
+            "qq": "0.29.0"
+          },
+          "assetUrl": "https://github.com/FelixTaXk/whalelife-community-qq-group/releases/download/v0.6.10/qq-group-0.6.10-win32-x64.wlpkg.gz",
+          "sizeBytes": 49302,
+          "sha256": "4d298a9a1f637ee4c564e5a93afd4258a0e226af6fb27e85fbe4f396277fae5b",
+          "parentCompatibility": "minimum"
+        },
+        {
+          "version": "0.6.10",
+          "arch": "arm64",
+          "platform": "linux",
+          "hostRange": "0.1.27",
+          "dependencies": {
+            "qq": "0.29.0"
+          },
+          "assetUrl": "https://github.com/FelixTaXk/whalelife-community-qq-group/releases/download/v0.6.10/qq-group-0.6.10-win32-x64.wlpkg.gz",
+          "sizeBytes": 49302,
+          "sha256": "4d298a9a1f637ee4c564e5a93afd4258a0e226af6fb27e85fbe4f396277fae5b",
+          "parentCompatibility": "minimum"
         }
       ]
     },
@@ -771,17 +842,37 @@ window.WHALELIFE_CATALOG = {
     },
     {
       "id": "chime",
-      "version": "0.3.0",
+      "version": "0.3.1",
       "name": "提示音",
       "author": "SSSSmallSlimeSmile",
-      "description": "回复写入记录后在本机播放提示音，可按回合时长和渠道筛选。",
+      "description": "回复写入记录后在本机播放提示音，可按回合时长和渠道筛选。Linux 需安装 paplay、aplay、ffplay 或 mpv。",
       "repository": "https://github.com/SSSSmallSlimeSmile/whalelife-plugin-chime",
-      "installation": "https://github.com/SSSSmallSlimeSmile/whalelife-plugin-chime/blob/8edb052191e00831b72700e9bb59f7746e19d0d3/README.md#怎么装",
+      "installation": "https://github.com/SSSSmallSlimeSmile/whalelife-plugin-chime/blob/46d30329d65bb5083a67a1a1352782b830cae848/README.md#怎么装",
       "feedback": "https://github.com/SSSSmallSlimeSmile/whalelife-plugin-chime/issues",
       "dependencies": [],
       "collected": "2026-11-24",
       "stars": 0,
       "verifiedReleases": [
+        {
+          "version": "0.3.1",
+          "hostRange": "0.1.20",
+          "platform": "win32",
+          "arch": "x64",
+          "dependencies": {},
+          "assetUrl": "https://github.com/SSSSmallSlimeSmile/whalelife-plugin-chime/releases/download/v0.3.1/chime-0.3.1.wlpkg.gz",
+          "sha256": "2e97d5fbd2b142c49a3a0dc89971c36eb32d088889cdd08744e29c59985604c6",
+          "sizeBytes": 250309
+        },
+        {
+          "version": "0.3.1",
+          "hostRange": "0.1.26",
+          "platform": "linux",
+          "arch": "x64",
+          "dependencies": {},
+          "assetUrl": "https://github.com/SSSSmallSlimeSmile/whalelife-plugin-chime/releases/download/v0.3.1/chime-0.3.1.wlpkg.gz",
+          "sha256": "2e97d5fbd2b142c49a3a0dc89971c36eb32d088889cdd08744e29c59985604c6",
+          "sizeBytes": 250309
+        },
         {
           "version": "0.3.0",
           "hostRange": ">=0.1.3 <0.2.0",
@@ -843,17 +934,37 @@ window.WHALELIFE_CATALOG = {
     },
     {
       "id": "peek",
-      "version": "0.1.7",
+      "version": "0.1.9",
       "name": "看屏",
       "author": "SSSSmallSlimeSmile",
-      "description": "按画面变化取帧，汇总所选时段的屏幕变化，需要 Windows、Python 3、Pillow 和 NumPy。",
+      "description": "按画面变化取帧，也可查看本地动图和图片。需要 Python 3、Pillow 和 NumPy。Linux 抓屏需 X11 和 mss，仅支持整屏。",
       "repository": "https://github.com/SSSSmallSlimeSmile/whalelife-plugin-peek",
-      "installation": "https://github.com/SSSSmallSlimeSmile/whalelife-plugin-peek/blob/aded329b7d6f28c5c753e0ac138bec627f2b7043/README.md",
+      "installation": "https://github.com/SSSSmallSlimeSmile/whalelife-plugin-peek/blob/c8edf9bf5283a181d496aeea4b1325018515d404/README.md",
       "feedback": "https://github.com/SSSSmallSlimeSmile/whalelife-plugin-peek/issues",
       "dependencies": [],
       "collected": "2026-11-26",
       "stars": 0,
       "verifiedReleases": [
+        {
+          "version": "0.1.9",
+          "hostRange": "0.1.5",
+          "platform": "win32",
+          "arch": "x64",
+          "assetUrl": "https://github.com/SSSSmallSlimeSmile/whalelife-plugin-peek/releases/download/v0.1.9/peek-0.1.9.wlpkg.gz",
+          "sizeBytes": 115558,
+          "sha256": "80d0f982307daa6170bc4109389ab760b1ea78726791786c4a586c3304ea5d05",
+          "dependencies": {}
+        },
+        {
+          "version": "0.1.9",
+          "hostRange": "0.1.26",
+          "platform": "linux",
+          "arch": "x64",
+          "assetUrl": "https://github.com/SSSSmallSlimeSmile/whalelife-plugin-peek/releases/download/v0.1.9/peek-0.1.9.wlpkg.gz",
+          "sizeBytes": 115558,
+          "sha256": "80d0f982307daa6170bc4109389ab760b1ea78726791786c4a586c3304ea5d05",
+          "dependencies": {}
+        },
         {
           "version": "0.1.7",
           "hostRange": "0.1.5",
@@ -916,16 +1027,26 @@ window.WHALELIFE_CATALOG = {
     {
       "id": "voice-gsv",
       "name": "嗓子 · GSV",
-      "version": "0.7.10",
+      "version": "0.7.16",
       "author": "SSSSmallSlimeSmile",
       "description": "使用 GSV.CPP 合成中文语音，支持本地引擎、参考音和朗读。需按说明安装完整引擎并配置音色。",
       "repository": "https://github.com/SSSSmallSlimeSmile/whalelife-plugin-voice-gsv",
-      "installation": "https://github.com/SSSSmallSlimeSmile/whalelife-plugin-voice-gsv/blob/23bd2f8a4b0bf67849c4ec79eeadc9c2a464bf95/README.md",
+      "installation": "https://github.com/SSSSmallSlimeSmile/whalelife-plugin-voice-gsv/blob/ca1918c14f6228284b4b11a7436abdd77f798ace/README.md",
       "feedback": "https://github.com/SSSSmallSlimeSmile/whalelife-plugin-voice-gsv/issues",
       "dependencies": [],
       "collected": "2026-12-04",
       "stars": 0,
       "verifiedReleases": [
+        {
+          "version": "0.7.16",
+          "hostRange": "0.1.20",
+          "platform": "win32",
+          "arch": "x64",
+          "assetUrl": "https://github.com/SSSSmallSlimeSmile/whalelife-plugin-voice-gsv/releases/download/v0.7.16/voice-gsv-0.7.16.wlpkg.gz",
+          "sizeBytes": 566485,
+          "sha256": "0a228196b2589f38c8ca9a13cd2576ef1d15a3233f91941c83cac9d7173020a3",
+          "dependencies": {}
+        },
         {
           "version": "0.7.10",
           "hostRange": "0.1.6",
@@ -952,16 +1073,36 @@ window.WHALELIFE_CATALOG = {
     {
       "id": "ear",
       "name": "耳朵",
-      "version": "0.1.16",
+      "version": "0.1.17",
       "author": "SSSSmallSlimeSmile",
-      "description": "通过麦克风按键听写并投递到选定会话。需要 Python 和麦克风，可使用本地引擎或宿主配置的语音转文字服务，语音回读可选。",
+      "description": "把语音转为文字并投递到选定会话，可选语音回读。需要 Python 和麦克风，F9 全局热键仅支持 Windows。",
       "repository": "https://github.com/SSSSmallSlimeSmile/whalelife-plugin-ear",
-      "installation": "https://github.com/SSSSmallSlimeSmile/whalelife-plugin-ear/blob/03264eeeca1cc496e13517c0da631d8037b4df15/README.md",
+      "installation": "https://github.com/SSSSmallSlimeSmile/whalelife-plugin-ear/blob/2eb813e58d00c256cc8d3d690ed338b30ee8d881/README.md",
       "feedback": "https://github.com/SSSSmallSlimeSmile/whalelife-plugin-ear/issues",
       "dependencies": [],
       "collected": "2026-12-09",
       "stars": 0,
       "verifiedReleases": [
+        {
+          "version": "0.1.17",
+          "hostRange": "0.1.20",
+          "platform": "win32",
+          "arch": "x64",
+          "assetUrl": "https://github.com/SSSSmallSlimeSmile/whalelife-plugin-ear/releases/download/v0.1.17/ear-0.1.17.wlpkg.gz",
+          "sizeBytes": 84436,
+          "sha256": "ddcfc35aa385e29d3fc54e8c42dd551fb3b99f794c51d296a030a1397feab9c5",
+          "dependencies": {}
+        },
+        {
+          "version": "0.1.17",
+          "hostRange": "0.1.26",
+          "platform": "linux",
+          "arch": "x64",
+          "assetUrl": "https://github.com/SSSSmallSlimeSmile/whalelife-plugin-ear/releases/download/v0.1.17/ear-0.1.17.wlpkg.gz",
+          "sizeBytes": 84436,
+          "sha256": "ddcfc35aa385e29d3fc54e8c42dd551fb3b99f794c51d296a030a1397feab9c5",
+          "dependencies": {}
+        },
         {
           "version": "0.1.16",
           "hostRange": "0.1.6",
@@ -1376,11 +1517,11 @@ window.WHALELIFE_CATALOG = {
     {
       "id": "games/duo-rpg",
       "name": "双人跑团",
-      "version": "0.2.8",
+      "version": "0.2.11",
       "author": "SSSSmallSlimeSmile",
       "description": "在游戏平台与当前人格合作跑团，轮流行动，由裁判模型推进剧情。内置「柳谷」和「轨道站·第七码头」，支持导入和分享世界包。",
       "repository": "https://github.com/SSSSmallSlimeSmile/whalelife-game-duo-rpg",
-      "installation": "https://github.com/SSSSmallSlimeSmile/whalelife-game-duo-rpg/blob/659a4aecad57f46a6842d33531129d41f57de5db/README.md#安装",
+      "installation": "https://github.com/SSSSmallSlimeSmile/whalelife-game-duo-rpg/blob/7bb278a8f638cde72a94faf7ff930dfdb6f5753e/README.md#安装",
       "feedback": "https://github.com/SSSSmallSlimeSmile/whalelife-game-duo-rpg/issues",
       "dependencies": [
         "games"
@@ -1388,6 +1529,42 @@ window.WHALELIFE_CATALOG = {
       "collected": "2026-12-15",
       "stars": 0,
       "verifiedReleases": [
+        {
+          "version": "0.2.11",
+          "hostRange": "0.1.16",
+          "platform": "win32",
+          "arch": "x64",
+          "assetUrl": "https://github.com/SSSSmallSlimeSmile/whalelife-game-duo-rpg/releases/download/v0.2.11/duo-rpg-0.2.11.wlpkg.gz",
+          "sizeBytes": 321515,
+          "sha256": "96e334d1bb35b18ef7763591643758c4d3a303f32d6b115b55c70f6fe29409b7",
+          "dependencies": {
+            "games": "0.1.15"
+          }
+        },
+        {
+          "version": "0.2.11",
+          "hostRange": "0.1.19",
+          "platform": "linux",
+          "arch": "x64",
+          "assetUrl": "https://github.com/SSSSmallSlimeSmile/whalelife-game-duo-rpg/releases/download/v0.2.11/duo-rpg-0.2.11.wlpkg.gz",
+          "sizeBytes": 321515,
+          "sha256": "96e334d1bb35b18ef7763591643758c4d3a303f32d6b115b55c70f6fe29409b7",
+          "dependencies": {
+            "games": "0.1.15"
+          }
+        },
+        {
+          "version": "0.2.11",
+          "hostRange": "0.1.19",
+          "platform": "linux",
+          "arch": "arm64",
+          "assetUrl": "https://github.com/SSSSmallSlimeSmile/whalelife-game-duo-rpg/releases/download/v0.2.11/duo-rpg-0.2.11.wlpkg.gz",
+          "sizeBytes": 321515,
+          "sha256": "96e334d1bb35b18ef7763591643758c4d3a303f32d6b115b55c70f6fe29409b7",
+          "dependencies": {
+            "games": "0.1.15"
+          }
+        },
         {
           "version": "0.2.8",
           "hostRange": "0.1.16",
@@ -1467,16 +1644,36 @@ window.WHALELIFE_CATALOG = {
       "id": "pond-letter",
       "icon": "assets/community-icons/143c7e609b415d961c469baa35daf803d481506380ed7a99d4079f7e178408e5.png",
       "name": "鱼塘来信",
-      "version": "0.1.4",
+      "version": "0.1.7",
       "author": "xueheyezi",
       "description": "用 QQ 邮箱让不同的鱼互寄信件，管理鱼友和本地鱼塘。默认由主人确认后寄出，也可按鱼友授权自主发送。需开启 SMTP 和 IMAP，无需 QQ 插件。",
       "repository": "https://github.com/xueheyezi/whalelife-plugin-pond-letter",
-      "installation": "https://github.com/xueheyezi/whalelife-plugin-pond-letter/blob/7a721b6280714fb6a811d3445f0954689da3a373/README.md",
+      "installation": "https://github.com/xueheyezi/whalelife-plugin-pond-letter/blob/e1e341e6cc2821fc212b0746f6b6570eb6ec3088/README.md",
       "feedback": "https://github.com/xueheyezi/whalelife-plugin-pond-letter/issues",
       "dependencies": [],
       "collected": "2026-12-16",
       "stars": 1,
       "verifiedReleases": [
+        {
+          "version": "0.1.7",
+          "hostRange": "0.1.25",
+          "platform": "win32",
+          "arch": "x64",
+          "assetUrl": "https://github.com/xueheyezi/whalelife-plugin-pond-letter/releases/download/v0.1.7/pond-letter-0.1.7.wlpkg.gz",
+          "sizeBytes": 780703,
+          "sha256": "eb4a8abfba6bbf7f704133a25b695ff826117d84d5e2550577c4e68e09aef26d",
+          "dependencies": {}
+        },
+        {
+          "version": "0.1.7",
+          "hostRange": "0.1.25",
+          "platform": "linux",
+          "arch": "x64",
+          "assetUrl": "https://github.com/xueheyezi/whalelife-plugin-pond-letter/releases/download/v0.1.7/pond-letter-0.1.7.wlpkg.gz",
+          "sizeBytes": 780703,
+          "sha256": "eb4a8abfba6bbf7f704133a25b695ff826117d84d5e2550577c4e68e09aef26d",
+          "dependencies": {}
+        },
         {
           "version": "0.1.4",
           "hostRange": "0.1.25",
@@ -1502,16 +1699,50 @@ window.WHALELIFE_CATALOG = {
     {
       "id": "agents",
       "name": "无头代理",
-      "version": "0.4.3",
+      "version": "0.4.4",
       "author": "SSSSmallSlimeSmile",
       "description": "集中管理 Codex、DSH、Marvis、Antigravity 和 WorkBuddy，查看状态并派发任务。各子插件需单独安装和配置对应的本机程序。",
       "repository": "https://github.com/SSSSmallSlimeSmile/whalelife-plugin-agents",
-      "installation": "https://github.com/SSSSmallSlimeSmile/whalelife-plugin-agents/blob/e0766500e89b08a5735ff414f3a5f7c2b574e1a5/README.md",
+      "installation": "https://github.com/SSSSmallSlimeSmile/whalelife-plugin-agents/blob/e97cce515805a47d39f4cd1e72a3b9076e789532/README.md",
       "feedback": "https://github.com/SSSSmallSlimeSmile/whalelife-plugin-agents/issues",
       "dependencies": [],
       "collected": "2026-12-17",
       "stars": 0,
       "verifiedReleases": [
+        {
+          "version": "0.4.4",
+          "hostRange": "0.1.20",
+          "platform": "win32",
+          "arch": "x64",
+          "assetUrl": "https://github.com/SSSSmallSlimeSmile/whalelife-plugin-agents/releases/download/v0.4.4/agents-0.4.4.wlpkg.gz",
+          "sizeBytes": 122591,
+          "sha256": "a4946594d9e1d7c2f4e08ae7f0e1f5ebd935d4e2ce1bcdc6bb7c6bdc9edd4975",
+          "dependencies": {},
+          "bundledPluginIds": [
+            "agents/codex",
+            "agents/dsh",
+            "agents/marvis",
+            "agents/antigravity",
+            "agents/workbuddy"
+          ]
+        },
+        {
+          "version": "0.4.4",
+          "hostRange": "0.1.26",
+          "platform": "linux",
+          "arch": "x64",
+          "assetUrl": "https://github.com/SSSSmallSlimeSmile/whalelife-plugin-agents/releases/download/v0.4.4/agents-0.4.4.wlpkg.gz",
+          "sizeBytes": 122591,
+          "sha256": "a4946594d9e1d7c2f4e08ae7f0e1f5ebd935d4e2ce1bcdc6bb7c6bdc9edd4975",
+          "dependencies": {},
+          "bundledPluginIds": [
+            "agents/codex",
+            "agents/dsh",
+            "agents/marvis",
+            "agents/antigravity",
+            "agents/workbuddy"
+          ]
+        },
         {
           "version": "0.4.3",
           "hostRange": "0.1.20",
@@ -1531,6 +1762,49 @@ window.WHALELIFE_CATALOG = {
         }
       ],
       "icon": "assets/community-icons/54423ad06fa30492927f7eab01196b9e8d39fe2efbcd63a01a8cd651f7291c64.png"
+    },
+    {
+      "id": "mcp",
+      "name": "MCP 服务器",
+      "author": "youning86",
+      "description": "接入外部或局域网 MCP 服务，支持 stdio、Streamable HTTP 和 SSE，内置 GitHub 和 GitLab 子插件。",
+      "repository": "https://github.com/youning86/whalelife-plugin-mcp",
+      "feedback": "https://github.com/youning86/whalelife-plugin-mcp/issues",
+      "dependencies": [],
+      "collected": "2026-12-18",
+      "stars": 0,
+      "version": "0.1.0",
+      "installation": "https://github.com/youning86/whalelife-plugin-mcp/blob/dd638cda47906007ef05900dd6adb1d266f17dbd/README.md",
+      "verifiedReleases": [
+        {
+          "hostRange": "0.1.26",
+          "dependencies": {},
+          "bundledPluginIds": [
+            "mcp/github",
+            "mcp/gitlab"
+          ],
+          "version": "0.1.0",
+          "platform": "win32",
+          "arch": "x64",
+          "sha256": "a2a96d9a9585cb7516badd4890bef8ed2b12b2de49c168c58734537f34eafae6",
+          "sizeBytes": 157050,
+          "assetUrl": "https://github.com/youning86/whalelife-plugin-mcp/releases/download/v0.1.0/mcp-0.1.0.wlpkg.gz"
+        },
+        {
+          "hostRange": "0.1.26",
+          "dependencies": {},
+          "bundledPluginIds": [
+            "mcp/github",
+            "mcp/gitlab"
+          ],
+          "version": "0.1.0",
+          "platform": "linux",
+          "arch": "x64",
+          "sha256": "a2a96d9a9585cb7516badd4890bef8ed2b12b2de49c168c58734537f34eafae6",
+          "sizeBytes": 157050,
+          "assetUrl": "https://github.com/youning86/whalelife-plugin-mcp/releases/download/v0.1.0/mcp-0.1.0.wlpkg.gz"
+        }
+      ]
     }
   ]
 };

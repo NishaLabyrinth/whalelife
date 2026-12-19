@@ -2255,6 +2255,100 @@ dialog::backdrop {
   cursor: pointer;
   margin-bottom: 12px;
 }
+.persona-transfer[open] {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  max-height: min(90vh, 90dvh);
+  overflow-wrap: anywhere;
+}
+.persona-transfer [hidden],
+.persona-transfer .form-error:empty {
+  display: none;
+}
+.persona-transfer .dialog-body {
+  min-width: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.persona-transfer .dialog-foot {
+  flex-wrap: wrap;
+}
+.persona-transfer [data-back] {
+  margin-right: auto;
+}
+.transfer-direction {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 20px;
+  padding: 4px;
+  border-radius: 10px;
+  background: var(--bg);
+}
+.transfer-direction button {
+  flex: 1;
+  border-color: transparent;
+  background: transparent;
+}
+.transfer-direction [aria-pressed="true"] {
+  background: var(--surface);
+  color: var(--accent);
+  border-color: var(--line);
+  box-shadow: 0 1px 3px #25223b0d;
+}
+.persona-transfer fieldset {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  font-size: 12px;
+}
+.persona-transfer .checkbox-label,
+.persona-transfer .form-field small,
+.persona-transfer details,
+.persona-transfer .hint {
+  font-size: 12px;
+  color: #62697b;
+}
+.persona-transfer .form-field small,
+.persona-transfer textarea {
+  line-height: 1.7;
+}
+.persona-transfer p + .form-field,
+.transfer-content,
+.transfer-note {
+  margin-top: 16px;
+}
+.transfer-content > span {
+  display: block;
+  margin-bottom: 4px;
+  color: #62697b;
+  font-size: 12px;
+}
+.transfer-content pre {
+  max-height: 32vh;
+  margin: 0;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  white-space: pre-wrap;
+  font: inherit;
+  font-size: 13px;
+  overflow: auto;
+}
+.transfer-note {
+  padding: 12px 14px;
+  background: var(--accent-soft);
+  border-radius: 8px;
+  font-size: 13px;
+}
+.persona-transfer ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.persona-transfer li {
+  padding: 8px 0;
+  border-top: 1px solid var(--line);
+}
 .danger-text {
   color: #be4c60;
 }
@@ -2527,6 +2621,30 @@ dialog::backdrop {
 .memory-background-full summary { color: var(--accent); cursor: pointer; }
 .memory-background-excerpt { color: var(--text); white-space: pre-wrap; }
 .memory-background-full[open] .memory-background-excerpt { display: none; }
+.inference-metrics { margin-top: 12px; }
+.inference-metrics summary {
+  width: fit-content;
+  cursor: pointer;
+  color: var(--accent);
+  font-size: 13px;
+  font-weight: 600;
+}
+.inference-metrics dl {
+  margin: 10px 0 0;
+  padding: 12px;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 128px), 1fr));
+  gap: 10px;
+  background: var(--surface);
+  border-radius: 8px;
+}
+.inference-metrics dt { font-size: 12px; color: var(--muted); }
+.inference-metrics dd {
+  margin: 2px 0 0;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
 .memory-recall-reason,
 .memory-usage {
   font-size: 13px;

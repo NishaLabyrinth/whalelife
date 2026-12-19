@@ -6,15 +6,15 @@ import { createHash } from "node:crypto";
 import { lstat, readFile, writeFile } from "node:fs/promises";
 import { gzipSync, gunzipSync } from "node:zlib";
 
-// The verified local vision 0.5.0 build (c95330d3...) includes the two Gyan
+// The verified local vision 0.6.0 build (a3ca1889...) includes the two Gyan
 // binaries. Only its exact complement below is eligible for this release check.
-const fullSha = "d5a0e8331722fefdd930c33465a29a6362a8d2961d10a241cab38d73558cf9dc";
-const inventorySha = "2c54ea817813f91374dbcad21d26f62bfb6f048c1fc9752fe6e38903283c4448";
+const fullSha = "5b6858487bf0f44dc378ac04ab1ed758aca1ec3f642919b05008e2a5e0e094d9";
+const inventorySha = "0fb37f2c5705e5e08376b61e9696911ab4d76d7e74c334081f82fb6f208093e0";
 const decoderPaths = new Set(["ffmpeg.exe", "ffprobe.exe", "LICENSE", "README.txt"]
   .map(name => "runtime/ffmpeg/win32-x64/" + name));
 const digest = bytes => createHash("sha256").update(bytes).digest("hex");
 const inventory = await readFile(new URL("../inventories/" + inventorySha + ".json", import.meta.url));
-if (digest(inventory) !== inventorySha) throw Error("视听理解 0.5.0 完整文件清单校验失败");
+if (digest(inventory) !== inventorySha) throw Error("视听理解 0.6.0 完整文件清单校验失败");
 const allFiles = JSON.parse(inventory).files;
 const programFiles = allFiles.filter(file => !decoderPaths.has(file.path));
 if (allFiles.length !== 386 || programFiles.length !== 382) throw Error("未找到指定的四项外部组件");
@@ -48,10 +48,10 @@ if (!input || extra.length || !((command === "build" && output) || (command === 
   throw Error("用法：vision-without-decoders.mjs build <完整本地包> <程序包输出文件> 或 check <程序包>");
 }
 const info = await lstat(input);
-if (!info.isFile() || info.size > 88_664_256) throw Error("输入不是受支持的发行包");
+if (!info.isFile() || info.size > 88669407) throw Error("输入不是受支持的发行包");
 let compressed = await readFile(input);
 if (command === "build") {
-  if (digest(compressed) !== fullSha) throw Error("输入必须是已核验的视听理解 0.5.0 完整本地包");
+  if (digest(compressed) !== fullSha) throw Error("输入必须是已核验的视听理解 0.6.0 完整本地包");
   const contents = verifiedContents(compressed, allFiles);
   const selected = contents.filter((_, index) => !decoderPaths.has(allFiles[index].path));
   compressed = gzipSync(Buffer.concat([header(programFiles), ...selected]), { level: 6 });

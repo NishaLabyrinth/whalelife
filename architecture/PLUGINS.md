@@ -36,6 +36,19 @@ WhaleLife 是独立于交流平台的机器人。主干的职责固定为五项�
 
 `ctx.llm.chat()` 的返回值可选增加 `finish_reason`：服务商提供结束原因时返回，`length` 表示生成被截断；未知原因归一为 `unknown`，未提供时省略。已有 `text/toolCalls/usage/reasoning_content` 语义不变，插件自行决定如何处理截断。主干的记忆整理会拒绝提交截断结果；普通聊天和插件直接调用不自动重试或改变思考设置。
 
+### 单次请求的性能指标
+
+插件直接调用 `ctx.llm.chat({ model, messages, includePerformance: true })` 时，可以从 `reply.performance` 读取本次请求的指标。选项仅在主干内部使用，不发给模型。旧宿主和未请求时允许缺少该字段。普通会话在 `ctx.sessions.context(id, persona)` 的顶层可选字段 `performance` 返回最近回复最后一次请求的同类指标，仅在当前进程有对应记录时可用。
+
+| 字段 | 来源 |
+| --- | --- |
+| `input_tokens`、`cached_tokens` | 接口输入用量及按既有缓存口径核对的命中数 |
+| `reused_tokens`、`processed_tokens` | 推理后端明确返回的 `timings.cache_n` 和 `timings.prompt_n`。不拿接口的未命中数代替重新处理量 |
+| `prefill_ms` | 推理后端返回的 `timings.prompt_ms` |
+| `first_text_ms`、`total_ms` | 从发送请求到首个非空 `delta.content`、到响应流结束的本地耗时，单位为毫秒。思考字段、空白和工具调用不算正文 |
+
+只采集标量，未知值为 `null`。同一条 SSE 流中分开放置的用量和耗时按字段读取，重复快照不相加。无正文时 `first_text_ms` 为 `null`。不修改原始 `reply.usage` 的返回规则，性能数据不参与计费、上下文校准或日记触发。
+
 ## 会话工具顺序
 
 主干首次记录可用工具时按函数名排列，以后同一批新增的工具按名称追加在末尾。插件停用期间不发送其工具，重新启用后同名工具回到原有顺位。主干重启后从 `config/tool-order.json` 恢复顺序。注册工具时请使用稳定的名称；改名会作为新工具追加。插件直接调用 `ctx.llm.chat()` 时自带的工具清单独立处理。
@@ -211,6 +224,7 @@ QQ接入只需由QQ插件会话在**父插件**plugin.yaml加入上述声明，Q
 | `ctx.models.connection(id)` | 后端读取指定模型的独立连接快照，包括协议、地址、密钥、代理、超时、参数、用途及上下文/向量维度；不发起模型请求 |
 | `ctx.modelPresets?.register(preset)` | 在控制台新增连接时提供[模型服务预设](#模型服务预设)，返回撤销函数 |
 | `ctx.personas.list()` | 读取人格ID、名称、专用模型配置ID；不修改当前Web人格 |
+| `ctx.personas.registerTransfer?(adapter)` | 登记[人格文件导入与导出](#人格文件导入与导出)回调，由主干控制台逐次确认。返回撤销登记的函数 |
 | `ctx.llm.chat({model,messages,signal?,...})` | 使用明确选择的对话模型配置ID，返回text/toolCalls/usage；不隐式添加人格、记忆或执行工具 |
 | `ctx.sessions.list()` | 已存在的未删除会话ID、名称、更新时间 |
 | `ctx.sessions.create(name?)` | 显式创建空会话，返回ID |
@@ -232,6 +246,40 @@ connection(id) 每次重新读取有效配置，拒绝不存在、停用或类�
 `runTransient` 是兼容新增入口，使用前检查 `typeof ctx.sessions.runTransient === "function"`，旧宿主缺少时明确提示，不能回退到会污染历史的run。临时输入带真实插件来源及“不是真人发言”的明确标记，协议层使用user消息开启新一轮，但不保存为user历史。协议角色不代表实际来源。人格、既有记忆、权限、工具、取消、上下文预算、流式回调及用量沿用同一链路。结束/失败/取消后不进入原始聊天、未来历史、记忆候选或摘要材料。普通run和Web聊天默认持久化行为不变。
 
 未指定下述 `task` 选项时，该入口仅改变输入持久化：助手最终文字及明确记录的实际业务经历默认仍按原契约保存；若显式调用registerTransient工具，另遵循本文技术执行的临时工具契约。自动工具投影仅供审计，不作日常回忆。返回值仍是Promise<string>；没有最终文字仍会报错，取消仍是取消，不因此被主干算作成功。角色实际决定由插件用recordExperience记录。插件的静默结束流程、是否执行及后续策略不由此入口代办。
+
+### 人格文件导入与导出
+
+插件负责文件格式，主干负责选择插件、预览、编辑、确认、创建和下载。操作入口在「人格配置 → 导入 / 导出」。插件只需在启用时登记处理函数，不持有确认凭据，不能主动唤起授权窗口。AI 工具、自主任务和 `full` 权限都不能替用户确认。原有 `ctx.personas.list()` 行为不变，旧宿主通过可选方法做能力检测。
+
+下面的例子处理只含名称与提示词的 UTF-8 JSON。用户可以只导出一项；示例的导入格式需要两项齐全。
+
+```ts
+import type { Context } from "whalelife";
+
+export function apply(ctx: Context) {
+  if (!ctx.personas.registerTransfer) return;
+  ctx.personas.registerTransfer({
+    parse({ bytes }) {
+      const value = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+      if (typeof value?.name !== "string" || typeof value?.prompt !== "string")
+        throw Error("文件需要包含名称和提示词");
+      return { name: value.name, prompt: value.prompt };
+    },
+    serialize(fields) {
+      return { filename: "persona.json", bytes: new TextEncoder().encode(JSON.stringify(fields)) };
+    },
+    onImported() {
+      // 主干已创建新人格。此回调可省略，没有参数。
+    },
+  });
+}
+```
+
+- 每个插件实例只登记一次，至少提供 `parse`、`serialize` 中的一项，均可返回 Promise。停用、重载或调用撤销函数会使旧操作失效。子插件以自己的完整 ID 登记。`ctx.get("personas")` 使用同一接口。
+- `parse({ filename, bytes })` 只在用户主动交付文件后触发。文件名不含路径，`bytes` 为非空 `Uint8Array`，输入和输出文件均不超过 4 MiB。只解析数据，勿执行文件内指令或记录原文。返回对象只含 `name` 和 `prompt`。名称去首尾空白后须有效，最长 100 个字符，提示词非空且不超过 32 KiB。请明确告知用户转换范围，当前不传头像。主干拒绝多余字段。
+- 用户确认导入后，主干使用最终编辑内容仅创建一个新人格，默认权限 `ask`，跟随工作空间模型，保持原来的当前人格。重名、配置冲突或取消不会覆盖旧人格。成功后仅通知可选的 `onImported()`，不传用户修改或新 ID。通知异常不重试创建。
+- `serialize(fields)` 只在用户核对实际内容并点「仅允许本次」后调用一次。未选字段完全省略，例如仅选提示词时得到 `{prompt}`。不要从其他接口补齐未选资料。返回 `{filename, bytes}` 供浏览器下载。不要将提示词、卡片、用户文件或可复用凭据写入日志。
+- 主干校验登录会话、控制台窗口、运行实例、方向、配置和内容版本。操作有效期两分钟，修改导出选择必须重新预览，编辑导入草稿后只接受最后一次核对的内容。回调等待上限 30 秒，超时或失败不自动重放。主干只记录操作时间、插件 ID、方向、涉及的人格 ID（如有）与结果。资料一旦交付，主干无法收回插件留存的副本。此契约约束主干接口，插件仍按受信任的本机代码运行。
 
 ### 模型服务预设
 

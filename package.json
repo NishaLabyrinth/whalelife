@@ -1,7 +1,7 @@
 {
   "name": "whalelife",
   "license": "AGPL-3.0-only",
-  "version": "0.1.27",
+  "version": "0.1.28",
   "type": "module",
   "private": true,
   "exports": "./core/context.ts",

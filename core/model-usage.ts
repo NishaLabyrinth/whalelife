@@ -39,7 +39,7 @@ export function reportedUsageCost(raw: any, provider?: BillingProvider): { amoun
 }
 
 /** Missing cache details are unknown; an explicit zero remains a measured zero. */
-function cacheUsage(raw: any): CacheUsage {
+export function cacheUsage(raw: any): CacheUsage {
   if (!object(raw) || !tokens(raw.prompt_tokens)) return unknownCache();
   const input = raw.prompt_tokens;
   const hits: unknown[] = [raw.prompt_cache_hit_tokens,

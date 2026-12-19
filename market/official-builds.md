@@ -8,13 +8,13 @@
 
 | 插件 | 版本 | 程序文件数 | 此版验证的必需插件 |
 | --- | --- | ---: | --- |
-| QQ | 0.30.0 | Windows x64 为 2925，Linux x64 和 ARM64 各 823 | — |
-| QQ 空间 | 0.5.2 | 136 | QQ 0.22.0、0.23.0、0.24.0、0.25.0、0.26.0、0.26.1、0.27.0、0.27.1、0.28.0、0.29.0、0.30.0（最低 0.22.0） |
+| QQ | 0.31.0 | Windows x64 为 2925，Linux x64 和 ARM64 各 823 | — |
+| QQ 空间 | 0.5.2 | 136 | QQ 0.22.0、0.23.0、0.24.0、0.25.0、0.26.0、0.26.1、0.27.0、0.27.1、0.28.0、0.29.0、0.30.0、0.31.0（最低 0.22.0） |
 | 自主性 | 0.6.3 | 16 | — |
 | 图库 | 0.1.4 | 382 | — |
 | 网上冲浪 | 0.1.2 | 1239 | — |
 | B 站 | 0.2.11 | 339 | 网上冲浪 0.1.1、0.1.2（最低 0.1.1） |
-| 视听理解 | 0.5.0 | 386 | — |
+| 视听理解 | 0.6.0 | 386 | — |
 | 电脑与文件 | 0.4.0 | 28 | — |
 | 游戏平台 | 0.1.15 | 27 | — |
 | 鲸湾商街 | 0.9.10 | 31 | 游戏平台（最低 0.1.5） |
@@ -91,7 +91,7 @@ Linux 外接模式需要用户自行提供 OneBot v11 正向 WebSocket 服务，
 
 ### QQ 桌面组件
 
-QQ 0.22.0、0.23.0、0.24.0、0.25.0、0.26.0、0.26.1、0.27.0、0.27.1、0.28.0、0.29.0 和 0.30.0 桌面版使用相同的 NapCat 4.18.41 Shell、Framework 和 Frida 17.24.0 原生绑定。维护者可以使用插件作者 v0.19.3 Release 已提供的同版本原包，两项资产的 GitHub 摘要与当前 `engine.lock.json`、`desktop-engine.lock.json` 一致。第三方使用和再分发条件见插件的 `THIRD_PARTY_NOTICES.md` 与 NapCat 原许可证。[Shell 原包](https://github.com/iinukami/whalelife-plugin-qq/releases/download/v0.19.3/NapCat.Shell.Windows.Node.zip) · [Framework 原包](https://github.com/iinukami/whalelife-plugin-qq/releases/download/v0.19.3/NapCat.Framework.zip)
+QQ 0.22.0、0.23.0、0.24.0、0.25.0、0.26.0、0.26.1、0.27.0、0.27.1、0.28.0、0.29.0、0.30.0 和 0.31.0 桌面版使用相同的 NapCat 4.18.41 Shell、Framework 和 Frida 17.24.0 原生绑定。维护者可以使用插件作者 v0.19.3 Release 已提供的同版本原包，两项资产的 GitHub 摘要与当前 `engine.lock.json`、`desktop-engine.lock.json` 一致。第三方使用和再分发条件见插件的 `THIRD_PARTY_NOTICES.md` 与 NapCat 原许可证。[Shell 原包](https://github.com/iinukami/whalelife-plugin-qq/releases/download/v0.19.3/NapCat.Shell.Windows.Node.zip) · [Framework 原包](https://github.com/iinukami/whalelife-plugin-qq/releases/download/v0.19.3/NapCat.Framework.zip)
 
 0.23.0 保留了本次桌面构建中的文件换行。QQ 主程序和随包的图库入口均已从对应提交独立编译并逐字节比对。需要相同缓存字节时可直接使用本版商店附件。[QQ v0.23.0](https://github.com/iinukami/whalelife-plugin-qq/releases/tag/v0.23.0)
 
@@ -99,13 +99,13 @@ QQ 0.22.0、0.23.0、0.24.0、0.25.0、0.26.0、0.26.1、0.27.0、0.27.1、0.28.
 
 ### 视听理解
 
-视听理解 0.5.0 的插件仓附件提供 382 个程序文件。安装时，控制台另外从 Gyan 的 GitHub Release 下载锁定的 FFmpeg 9.0.2 归档，校验后取出 `ffmpeg.exe`、`ffprobe.exe`、`LICENSE`、`README.txt`。组合后的 386 个文件与原 Windows x64 完整安装一致。语音模型、Ollama 和视觉模型由用户在插件设置中另行准备。[插件的 FFmpeg 固定版本及文件摘要](https://github.com/iinukami/whalelife-plugin-vision/blob/c95330d3a8323debd6684113222c729b6418e5fa/vendor/ffmpeg.json)
+视听理解 0.6.0 的插件仓附件提供 382 个程序文件。安装时，控制台另外从 Gyan 的 GitHub Release 下载锁定的 FFmpeg 9.0.2 归档，校验后取出 `ffmpeg.exe`、`ffprobe.exe`、`LICENSE`、`README.txt`。组合后的 386 个文件与原 Windows x64 完整安装一致。语音模型、Ollama 和视觉模型由用户在插件设置中另行准备。[插件的 FFmpeg 固定版本及文件摘要](https://github.com/iinukami/whalelife-plugin-vision/blob/a3ca1889f0db60e811b8e0eec74916efc5a585fc/vendor/ffmpeg.json)
 
-维护者可使用 Node.js 24.22.1 对原始完整本地包执行以下命令。第一条构建插件仓附件，第二条独立核对文件清单、每项内容和压缩封装。上传时只选择第二条通过的附件。含 FFmpeg 的完整本地包仍受插件仓的 `build:release` 和 `release:check` 检查，源码材料审查进度见插件仓。[FFmpeg 材料说明](https://github.com/iinukami/whalelife-plugin-vision/blob/c95330d3a8323debd6684113222c729b6418e5fa/vendor/FFMPEG-SOURCE-REVIEW.md)
+维护者可使用 Node.js 24.22.1 对原始完整本地包执行以下命令。第一条构建插件仓附件，第二条独立核对文件清单、每项内容和压缩封装。上传时只选择第二条通过的附件。含 FFmpeg 的完整本地包仍受插件仓的 `build:release` 和 `release:check` 检查，源码材料审查进度见插件仓。[FFmpeg 材料说明](https://github.com/iinukami/whalelife-plugin-vision/blob/a3ca1889f0db60e811b8e0eec74916efc5a585fc/vendor/FFMPEG-SOURCE-REVIEW.md)
 
 ```powershell
-$full = './.artifacts/official-packages/d5a0e8331722fefdd930c33465a29a6362a8d2961d10a241cab38d73558cf9dc.wlpkg.gz'
-$part = './.artifacts/vision-0.5.0-win32-x64-plugin-only.wlpkg.gz'
+$full = './.artifacts/official-packages/5b6858487bf0f44dc378ac04ab1ed758aca1ec3f642919b05008e2a5e0e094d9.wlpkg.gz'
+$part = './.artifacts/vision-0.6.0-win32-x64-plugin-only.wlpkg.gz'
 node ./market/tools/vision-without-decoders.mjs build $full $part
 node ./market/tools/vision-without-decoders.mjs check $part
 ```
@@ -211,3 +211,5 @@ B 站 0.2.11 由提交 `aa8b2a5a95ebb45689b1ad2d18dfef0693a60b8f` 构建。安�
 两个插件的 Windows x64 最低实测宿主为 0.1.0。Linux x64 和 ARM64 保留最低实测宿主 0.1.19，与 Windows 共用相同的安装包。另登记手动构建的文件清单，供识别换行不同的已安装版本。
 
 在 Windows x64 隔离实例验证网上冲浪 0.1.1 和 B 站 0.2.10 原地更新、两种更新顺序、空缓存安装及配置和数据保留。B 站 0.2.11 可沿用网上冲浪 0.1.1，配合 0.1.2 才会使用新增的可选地址检查。两种 Linux 架构均验证了商店安装、加载、页面访问和重启识别。代理网络用模拟响应验证，未接入真实平台账号。
+
+[视听理解 0.6.0](https://github.com/iinukami/whalelife-plugin-vision/releases/tag/v0.6.0)（[源码](https://github.com/iinukami/whalelife-plugin-vision/tree/a3ca1889f0db60e811b8e0eec74916efc5a585fc)）与 [QQ 0.31.0](https://github.com/iinukami/whalelife-plugin-qq/releases/tag/v0.31.0)（[源码](https://github.com/iinukami/whalelife-plugin-qq/tree/c68d72d5e58654eccdf889bb2d46a5d39372742e)）沿用各自原有的宿主要求和平台范围。Windows x64 的隔离联测使用合成视频、FFmpeg 和模拟的 QQ 与模型服务，覆盖智能选帧、均匀采样与图片数量受限时的拼图及时间标记。QQ 继续支持独立使用，Linux 两个架构的发行包仍为外接 OneBot v11 模式。

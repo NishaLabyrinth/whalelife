@@ -13,7 +13,7 @@ const image = { mimeType: "image/png", dataUrl: "data:image/png;base64,AA==" };
 const second = { mimeType: "image/png", dataUrl: "data:image/png;base64,BB==" };
 type HistoryRow = { id?: string; type: string; role: string; text: string; external_message_id?: string };
 
-function openPage(storage = new Map<string, string>(), options: { failWrites?: boolean } = {}) {
+function openPage(storage = new Map<string, string>(), options: { failWrites?: boolean; page?: (url: string) => unknown } = {}) {
   const sent: Record<string, unknown>[] = [];
   const nodes = new Map<string, FakeElement>();
   class FakeElement {
@@ -35,6 +35,7 @@ function openPage(storage = new Map<string, string>(), options: { failWrites?: b
     "password", "refresh", "menu-toggle", "sidebar-scrim", "chat-input", "send", "composer-images", "connection-state"]) {
     nodes.set(id, new FakeElement());
   }
+  if (options.page) nodes.set("messages", new FakeElement());
   class FakeWebSocket {
     static OPEN = 1;
     readyState = FakeWebSocket.OPEN;
@@ -63,7 +64,7 @@ function openPage(storage = new Map<string, string>(), options: { failWrites?: b
     WebSocket: FakeWebSocket,
     api: async (url: string) => url === "/api/session/list"
       ? { items: [{ id: "A", name: "A" }] }
-      : { items: history, positions: [], start: 0 },
+      : options.page ? options.page(url) : { items: history, positions: [], start: 0 },
     e: String,
     icon: () => "",
   });
@@ -144,6 +145,88 @@ test("a full refresh recovers an unsaved image and confirms it only when its ID 
   assert.equal(app.state.pendingAttachmentsBySession.A, undefined);
   assert.equal(nodes.has("pending-attachments"), false);
   assert.equal(openPage(storage).app.state.pendingAttachmentsBySession.A, undefined);
+});
+
+const delivered = {
+  id: "original", type: "message", role: "user", text: "同一段配文",
+  origin: { channel: "web" }, external_message_id: "web_previous",
+};
+const pending = (clientId: string | null) => ({ clientId, images: [image], text: delivered.text, at: 123 });
+const pageOf = (items: unknown[], start: number, total = 41) => ({
+  items, start, end: start + items.length, total, hasMore: start > 0,
+  positions: items.map((_, i) => start + i),
+});
+const latest = (start = 1) => pageOf(Array.from({ length: 40 }, (_, i) => ({
+  ...delivered, id: "recent" + i, external_message_id: "web_recent" + i,
+})), start, start + 40);
+
+test("paging to a delivered image clears its banner and stored round without resending or losing history", async () => {
+  const storage = new Map([["pending-attachments", JSON.stringify({ A: [pending("web_previous")] })]]);
+  const reads: string[] = [];
+  const { app, nodes, sent } = openPage(storage, { page(url) {
+    reads.push(url);
+    return url.includes("&before=") ? pageOf([delivered], 0) : latest();
+  } });
+  await app.syncSession({ id: "A" }, { adopt: true });
+  assert.equal(nodes.has("pending-attachments"), true);
+  assert.equal(app.state.messages.length, 40);
+  const box = Object.assign(nodes.get("messages")!, { scrollHeight: 800, scrollTop: 20, clientHeight: 200 });
+  app.renderMessages = () => { box.scrollHeight += 60; };
+  await app.loadOlder();
+  assert.deepEqual(reads, ["/api/session?id=A&limit=40", "/api/session?id=A&before=1&limit=40"]);
+  assert.equal(app.state.messages.length, 41);
+  assert.equal(app.state.messages[0].id, delivered.id);
+  assert.equal(box.scrollTop, 80);
+  assert.equal(rounds(app).length, 0);
+  assert.equal(nodes.has("pending-attachments"), false);
+  assert.deepEqual(JSON.parse(storage.get("pending-attachments")!), {});
+  const refreshed = openPage(storage, { page: () => latest() });
+  await refreshed.app.syncSession({ id: "A" }, { adopt: true });
+  assert.equal(refreshed.nodes.has("pending-attachments"), false);
+  assert.equal(sent.length + refreshed.sent.length, 0);
+});
+
+test("older pages only confirm matching web user messages in the current session", async () => {
+  const other = pending("web_notyet"), legacy = pending(null);
+  const a = pending("web_previous"), b = pending("web_second");
+  const storage = new Map([["pending-attachments", JSON.stringify({ A: [a, other, legacy, b], B: [a] })]]);
+  const invalid = { ...delivered, external_message_id: other.clientId };
+  const items = [delivered, { ...delivered, external_message_id: b.clientId },
+    { ...invalid, role: "assistant" }, { ...invalid, type: "channel_receipt" },
+    { ...invalid, channel: "qq" }, { ...invalid, origin: { channel: "qq" } },
+    { ...invalid, session: "B" }, { ...invalid, external_message_id: undefined }];
+  const { app, nodes, sent } = openPage(storage, {
+    page: url => url.includes("&before=") ? pageOf(items, 0, items.length + 40) : latest(items.length),
+  });
+  await app.syncSession({ id: "A" }, { adopt: true });
+  await app.loadOlder();
+  assert.deepEqual(JSON.parse(storage.get("pending-attachments")!), { A: [other, legacy], B: [a] });
+  const banner = nodes.get("pending-attachments")!.innerHTML;
+  assert.match(banner, /data-pending-round="web_notyet"/);
+  assert.equal((banner.match(/data-pending-round=/g) || []).length, 2);
+  assert.doesNotMatch(banner, /web_previous|web_second/);
+  assert.equal(sent.length, 0);
+});
+
+test("a late page after switching sessions cannot clear either session's pending image", async () => {
+  const a = pending("web_previous");
+  const original = JSON.stringify({ A: [a], B: [a] });
+  const storage = new Map([["pending-attachments", original]]);
+  let release!: () => void;
+  const older = new Promise(resolve => { release = () => resolve(pageOf([delivered], 0)); });
+  const { app, nodes } = openPage(storage, { page: url => url.includes("&before=") ? older : latest() });
+  await app.syncSession({ id: "A" }, { adopt: true });
+  const loading = app.loadOlder();
+  assert.equal(app.loadingOlder, true);
+  await app.syncSession({ id: "B" }, { adopt: true });
+  release();
+  await loading;
+  assert.equal(app.state.session, "B");
+  assert.equal(app.state.messages.length, 40);
+  assert.equal(rounds(app, "A").length, 1);
+  assert.equal(rounds(app, "B").length, 1);
+  assert.equal(storage.get("pending-attachments"), original);
+  assert.equal(nodes.has("pending-attachments"), true);
 });
 
 test("an older lookalike message in history does not confirm a new image send", async () => {

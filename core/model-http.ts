@@ -6,6 +6,7 @@ import { ProxyAgent } from "undici";
 import { networkFetch } from "./network-proxy.ts";
 import { glmRateLimitReason } from "./glm-compat.ts";
 import { claudeModelListHeaders } from "./claude-compat.ts";
+import { cacheUsage, reportedUsageCost } from "./model-usage.ts";
 import { randomUUID } from "node:crypto";
 import type { Diagnostics } from "./diagnostics.ts";
 import { DIARY_TIMEOUT, DIARY_TIMEOUT_SECONDS, startDiaryTimeout, type DiaryTimeoutPhase } from "./diary-timeout.ts";
@@ -30,6 +31,25 @@ export function channelUsage(usage: any) {
       if (Number.isSafeInteger(usage[key]?.[field]) && usage[key][field] >= 0) details[field] = usage[key][field];
     if (Object.keys(details).length) result[key] = details;
   }
+  return result;
+}
+
+/** Archives are read back for cache advice. Removing individual invalid fields
+ * must not turn a contradictory report into a valid cache sample or charge. */
+export function logUsage(usage: any) {
+  const result = channelUsage(usage);
+  if (!result) return;
+  if (cacheUsage(usage).hit_tokens === null) {
+    delete result.prompt_cache_hit_tokens;
+    delete result.prompt_cache_miss_tokens;
+    const details = result.prompt_tokens_details as Record<string, number> | undefined;
+    if (details) {
+      delete details.cached_tokens;
+      if (!Object.keys(details).length) delete result.prompt_tokens_details;
+    }
+  }
+  if ((usage.cost_currency !== undefined || usage.currency !== undefined) && !reportedUsageCost(usage))
+    delete result.cost;
   return result;
 }
 
@@ -305,7 +325,7 @@ export async function withModelResponse<T>(
   provider: ModelTransport,
   endpoint: string,
   payload: unknown | undefined,
-  consume: (response: Response, trace?: ModelResponseTrace, progress?: () => void) => Promise<T>,
+  consume: (response: Response, trace: ModelResponseTrace | undefined, progress: (() => void) | undefined, sentAt: number) => Promise<T>,
   externalSignal?: AbortSignal,
   diagnostics?: Diagnostics,
   privateChannelImages = false,
@@ -358,7 +378,7 @@ export async function withModelResponse<T>(
   };
   if (provider.api_key) headers.Authorization = `Bearer ${provider.api_key}`;
   try {
-    let response: Response;
+    let response: Response, sentAt: number;
     try {
       const init: RequestInit & { dispatcher?: ProxyAgent } = {
         method: payload === undefined ? "GET" : "POST",
@@ -371,6 +391,7 @@ export async function withModelResponse<T>(
       const address = provider.base_url.replace(/\/+$/, "") + endpoint;
       capture?.prepared(address, init);
       capture?.transport();
+      sentAt = performance.now();
       // provider 没填 proxy_url 时回落到全局出网代理；两者都没有则直连。
       response = dispatcher ? await fetch(address, init) : await networkFetch(address, init);
       capture?.received(response);
@@ -391,9 +412,8 @@ export async function withModelResponse<T>(
         response.headers.get("x-request-id") ?? response.headers.get("request-id"), officialDeepSeek(provider));
     }
     try {
-      if (!diary) return await consume(response, capture?.trace);
-      const result = await consume(response, capture?.trace, diary.progress);
-      checkAbort();
+      const result = await consume(response, capture?.trace, diary?.progress, sentAt);
+      if (diary) checkAbort();
       return result;
     } catch (error) {
       checkAbort();
