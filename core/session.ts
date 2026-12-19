@@ -11,7 +11,7 @@ import { logUsage, ModelHistoryReasoningError, officialDeepSeek } from "./model-
 import { performanceSnapshot } from "./inference-performance.ts";
 import { glmToolProvider } from "./glm-compat.ts";
 import { reasoningLanguageMessages } from "./reasoning-language.ts";
-import { EmptyModelResponseError } from "./model-response-error.ts";
+import { EmptyModelResponseError, incompleteToolMessage, ToolStreamGuard } from "./model-response-error.ts";
 import { requestsProtocolExample, ToolProtocolStream } from "./tool-protocol-stream.ts";
 import { promptText, toolContentMessage, TOOL_CONTENT_LIMITS } from "./tool-content.ts";
 import { channelImageParts, containsAttachedImageBytes, isUnsupportedChannelImage, safeChannelDescription, withPrivateChannelImages } from "./channel-images.ts";
@@ -954,6 +954,7 @@ export class Sessions {
         // attempt and continue with a temporary caption instead of a reply.
         if (round === initialRound && sampleKey && !transient)
           temporaryPrompt = !!reference || !!channelPictures.length || messages.at(-1)?.content !== currentText;
+        const toolStream = new ToolStreamGuard();
         let reply;
         try {
           reply = await llm.chat({
@@ -966,7 +967,7 @@ export class Sessions {
             }),
             ...(channelPictures.length && { privateChannelImages: true }),
             ...((task || reference) && { privateTaskData: true }),
-          }, this.services.toolOrder);
+          }, this.services.toolOrder, toolStream);
           receivedResponse = true;
           frame.markSent(requestTime);
         } catch (error) {
@@ -1010,8 +1011,10 @@ export class Sessions {
         // supplied literal markup in content. Never construct calls from text.
         if (reply.toolCalls.length) stream?.flushUnclassified();
         metrics = performanceSnapshot(reply.performance);
+        const completion = toolStream.inspect(reply);
         await execution?.write("model_result", { round: turn.round, elapsed_ms: Date.now() - modelStarted,
-          usage: logUsage(reply.usage), tool_calls: reply.toolCalls.length, final_reply: !reply.toolCalls.length,
+          finish_reason: completion.reason, ...(completion.legacyTrailer && { tool_completion: "legacy_trailer" }),
+          usage: logUsage(reply.usage), tool_calls: reply.toolCalls.length, final_reply: !reply.toolCalls.length && completion.args !== null,
           ...(metrics && { performance: metrics }) });
         measured = requestUsage(reply.usage, p.provider, limit.tokens);
         // Later calls can include ephemeral tool output and reasoning. The public
@@ -1024,6 +1027,12 @@ export class Sessions {
         if (contextScope && measured) measured.context_scope = contextScope;
         if (engine) await engine.usage(id, "chat", reply.usage);
         requestSignal.throwIfAborted();
+        const toolArgs = completion.args;
+        if (!toolArgs) {
+          await execution?.write("blocked", { round: turn.round, finish_reason: completion.reason,
+            reason: reply.toolCalls.length ? "incomplete_tool_response" : "missing_tool_calls" });
+          throw Error(incompleteToolMessage);
+        }
         if (!reply.toolCalls.length) {
           // Seal synchronously after the last await. Unsent candidates never enter history.
           if (input && !input.tryFinish()) {
@@ -1068,7 +1077,7 @@ export class Sessions {
             tools.entries?.get(call.name) === allowed.get(call.name))) && tools.entries?.get(call.name)?.transientResult)) turn.transient = true;
         const attachments = [];
         let superseded = false;
-        for (const call of reply.toolCalls) {
+        for (const [index, call] of reply.toolCalls.entries()) {
           const toolSignal = mediaSignals.length ? AbortSignal.any([signal, ...mediaSignals]) : signal;
           toolSignal.throwIfAborted();
           const toolOrigin = tools.entries?.get(call.name)?.origin;
@@ -1092,7 +1101,7 @@ export class Sessions {
             if (route?.describeImages) executedToolIds.add(call.id);
             const runTool = () => tools.call(
               call.name,
-              JSON.parse(call.arguments),
+              toolArgs[index],
               mediaSignals.length ? { ...session, signal: toolSignal } : session,
               call.id,
               turn,
