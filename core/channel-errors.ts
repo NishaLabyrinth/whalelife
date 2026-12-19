@@ -3,7 +3,7 @@
  * Additional terms under AGPLv3 Section 7: see LICENSE-ADDITIONAL.
  */
 import { diagnosticSnapshot } from "./execution-archive.ts";
-import { EmptyModelResponseError } from "./model-response-error.ts";
+import { EmptyModelResponseError, incompleteToolMessage } from "./model-response-error.ts";
 
 // These are complete host-authored messages, never prefixes followed by an
 // arbitrary exception body. Channel receipts are durable conversation data.
@@ -23,6 +23,7 @@ const hostMessages = new Set([
   "模型返回空响应",
   "模型服务返回了无效的流式数据",
   "模型流意外中断",
+  incompleteToolMessage,
   "渠道辅助识图失败，未生成本轮回复",
   "模型返回了原始图片数据，已停止本轮",
   "工具返回了原始图片数据，已停止本轮",

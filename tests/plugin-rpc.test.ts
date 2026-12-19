@@ -2,12 +2,12 @@ import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { mkdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { PluginRPC } from "../core/plugin-rpc.ts";
 import { Runtime } from "../core/runtime.ts";
 import { Tools } from "../core/tools.ts";
+import { temporaryDirectory } from "./temporary-directory.ts";
 
 function pair(t: TestContext) {
   let host!: PluginRPC, plugin!: PluginRPC;
@@ -116,19 +116,21 @@ test("GC releases completed call callbacks/signals while registered callbacks an
   assert.match(result.stdout, /RPC lifecycle verified/);
 });
 
-test("isolated plugins share class services with synchronous methods, current fields and nested writes", { timeout: 15000 }, async (t) => {
-  const root = await mkdtemp(join(tmpdir(), "whale-rpc-contract-"));
+async function isolatedPlugins(t: TestContext) {
+  const root = await temporaryDirectory("whale-rpc-contract-");
   const logger: any = { secrets: [], log() {}, debug() {}, info() {}, warn() {}, error() {} };
   const runtime = new Runtime(root, logger), tools = new Tools(logger);
-  t.after(async () => {
-    await runtime.bus.stop(); assert.equal(dirname(resolve(root)), resolve(tmpdir()));
-    await rm(root, { recursive: true, force: true });
-  });
+  t.after(() => runtime.bus.stop());
   const writePlugin = async (id: string, source: string) => {
     const dir = join(root, "plugins", id); await mkdir(dir, { recursive: true });
     await writeFile(join(dir, "plugin.yaml"), JSON.stringify({ id, name: id, description: "RPC fixture", version: "1.0.0" }));
     await writeFile(join(dir, "index.ts"), source);
   };
+  return { runtime, tools, writePlugin };
+}
+
+test("isolated plugins share class services with synchronous methods, current fields and nested writes", { timeout: 15000 }, async (t) => {
+  const { runtime, tools, writePlugin } = await isolatedPlugins(t);
   await writePlugin("a-provider", `
     class Counter {
       #private = 7; count = 0; _public = "retained"; nested = { value: 1 };
@@ -160,4 +162,54 @@ test("isolated plugins share class services with synchronous methods, current fi
   assert.equal(result.ok, true, String(result.result));
   assert.deepEqual(result.result, { first: 1, seen: { count: 8, nested: 11, privateResult: 7 },
     doubled: 16, later: 9, current: 9, publicField: "retained", privateVisible: false });
+});
+
+test("an isolated plugin can register after apply, cancel a tool and reuse its name until reload", { timeout: 15000 }, async t => {
+  const { runtime, tools, writePlugin } = await isolatedPlugins(t);
+  await writePlugin("dynamic", `
+    export function apply(ctx) {
+      const started = Promise.withResolvers();
+      const disposers = new Map();
+      ctx.provide("dynamic", {
+        register(label) {
+          disposers.set(label, ctx.tools.register({
+            name: "rpc_dynamic", description: label, schema: {}, danger: "safe",
+            run(args, { signal }) {
+              if (!args.wait) return label;
+              return new Promise(resolve => {
+                signal.addEventListener("abort", () => resolve("cancelled"), { once: true });
+                started.resolve();
+              });
+            }
+          }));
+        },
+        entered() { return started.promise; },
+        remove(label) { disposers.get(label)(); }
+      });
+    }
+  `);
+  await runtime.builtin("tools", tools);
+  await runtime.bus.start();
+  const plugin = await runtime.loadPath("dynamic");
+  assert.equal(plugin.status, "active", plugin.error);
+  assert.notEqual(plugin.execution.pid, process.pid);
+  const control = () => runtime.services.get("dynamic")!.value;
+  const call = (wait = false) => tools.call("rpc_dynamic", { wait }, { permission: "full" });
+  assert.equal(tools.entries.has("rpc_dynamic"), false);
+  await control().register("first");
+  assert.equal((await call()).result, "first");
+  const pending = call(true);
+  await control().entered();
+  await control().remove("first");
+  assert.equal((await pending).result, "cancelled");
+  assert.equal((await call()).ok, false);
+  await control().register("second");
+  await control().remove("first");
+  assert.equal((await call()).result, "second");
+  await runtime.action("dynamic", "reload");
+  assert.equal(tools.entries.has("rpc_dynamic"), false);
+  await control().register("restored");
+  assert.equal((await call()).result, "restored");
+  await runtime.action("dynamic", "stop");
+  assert.equal(tools.entries.has("rpc_dynamic"), false);
 });

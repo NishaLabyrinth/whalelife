@@ -53,6 +53,12 @@ WhaleLife 是独立于交流平台的机器人。主干的职责固定为五项�
 
 主干首次记录可用工具时按函数名排列，以后同一批新增的工具按名称追加在末尾。插件停用期间不发送其工具，重新启用后同名工具回到原有顺位。主干重启后从 `config/tool-order.json` 恢复顺序。注册工具时请使用稳定的名称；改名会作为新工具追加。插件直接调用 `ctx.llm.chat()` 时自带的工具清单独立处理。
 
+### 运行时增删工具
+
+插件启用期间，`apply(ctx)` 返回后仍可调用 `const remove = ctx.tools.register(tool)`。同名工具不能同时注册。调用 `remove()` 后可以复用该名称，重复调用旧的注销函数不会移除新工具。普通会话组装本轮工具清单后，新注册的工具要等下次组装清单才会提供给模型。
+
+注销会移除入口，并通过 `run(args, session)` 的 `session.signal` 通知正在执行的工具取消。工具应主动响应取消，已完成的外部操作无法撤回。停用或重载会清理旧实例的注册。重新启用或宿主重启后，插件应根据自己的持久数据重新注册工具，宿主只恢复排序。
+
 ## 临时工具内容与持久回执
 
 普通 `ctx.tools.register` 的返回、事件和默认记忆行为不变。需要让外部资料仅供当轮理解的工具，使用新增的 `ctx.tools.registerTransient`；先检查 `typeof ctx.tools.registerTransient === "function"`。旧宿主缺少时仅停用相关能力，不能回退到普通register。
@@ -122,6 +128,25 @@ YAML 中写 `apiVersion: "1"`，必须是字符串。用较新接口时声明对
 每次启用/重载会创建新进程，静态 import 的子模块也会重新加载，data 保留。配置读取、服务方法、事件、工具、渠道和页面均经过生命周期管理；不要依赖对象地址、原型链或跨插件共享模块全局变量。
 
 用 `ctx.provide/get` 暴露和使用插件服务，manifest的 `depends` 声明必需依赖。停用选择会持久化；父子与依赖级联的规则见README。插件能力接口绑定完整插件ID；`ctx.get('web'|'tools'|'llm'|'memory'|'channels'|'models'|'personas'|'sessions')` 与对应属性使用同一封装。
+
+### 跨插件服务的返回值
+
+跨进程调用保留提供方声明的返回语义。同步方法直接返回值，异步方法返回 Promise。在异步代码中两者都可以用 `await`。判断删除是否成功时要先取得结果，直接判断 Promise 对象总会得到真值。
+
+```ts
+import type { Context } from 'whalelife';
+
+type Flows = { list(): string[]; remove(id: string): Promise<boolean> };
+
+async function removeFlow(ctx: Context, id: string) {
+  const flows = ctx.get<Flows>('flows'); // 在 manifest 的 depends 中声明 flows
+  if (!flows.list().includes(id)) return '未找到';
+  const removed = await flows.remove(id);
+  return removed ? '已删除' : '未删除';
+}
+```
+
+调用抛错或 Promise 被拒绝时，应单独报告失败。只有成功读取并得到空列表时才显示“没有内容”。
 
 ### 可选服务接入（2026-11-02兼容新增）
 
