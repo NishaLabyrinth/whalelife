@@ -2069,7 +2069,10 @@ class ConsoleApp {
   }
   reconcileNudges(session, rows) {
     if (!this.nudges?.length) return;
-    const ids = new Set(rows.filter(row => row.role === "user" && isNudgeRow(row)).map(row => row.external_message_id));
+    // 旧记录可能没有会话字段，明确属于其他会话的同 ID 行不能确认送达。
+    const ids = new Set(rows.filter(row =>
+      (row.session == null || row.session === session) && row.role === "user" && isNudgeRow(row)
+    ).map(row => row.external_message_id));
     const remaining = this.nudges.filter(item => item.session !== session || !ids.has(item.messageId));
     if (remaining.length === this.nudges.length) return;
     this.nudges = remaining;
@@ -2223,6 +2226,7 @@ function messageRows(rows, positions) {
       const conflictingChannels = originChannel != null && channel != null && originChannel !== channel;
       return {
         id: row.id || (positions ? "historical-line:" + positions[index] : undefined),
+        session: row.session,
         role: row.role,
         text: row.text,
         protocolOriginal: row.tool_protocol_original,

@@ -303,6 +303,44 @@ test("只以本会话网页用户行的消息 ID 确认送达，翻到旧页也�
   assert.equal(app.chatWS.sent.length, 2);
 });
 
+for (const older of [false, true]) {
+  test(`${older ? "翻到旧页" : "同步历史"}时，其他会话的同 ID 消息不能清掉待确认的补充`, async () => {
+    const storage = new Map<string, string>();
+    const page = await chatPage(storage);
+    const first = page.send("第一句原文"), second = page.send("第二句原文");
+    page.emit({ type: "append", status: "rejected", messageId: first.messageId });
+    page.emit({ type: "error", error: "模拟断线" });
+    const saved = { type: "message", role: "user", text: first.text, channel: "web", external_message_id: first.messageId };
+    const loadPage = async (view: typeof page, session: string) => {
+      view.history.splice(0, view.history.length, { ...saved, session });
+      if (older) {
+        view.app.state.paging = { hasMore: true, start: 1 };
+        await view.app.loadOlder();
+      } else await view.open("s");
+      assert.equal(view.app.state.messages[0].external_message_id, first.messageId);
+    };
+    const pending = () => JSON.parse(storage.get("whalelife.pendingNudges") || "[]")
+      .map((entry: any) => [entry.session, entry.messageId, entry.text]);
+    const both = [first, second].map(item => ["s", item.messageId, item.text]);
+    await loadPage(page, "B");
+    assert.deepEqual(pending(), both);
+    assert.ok(page.bar.innerHTML.includes(`data-nudge-resend="${first.messageId}"`));
+    assert.equal(page.app.chatWS.sent.length, 2);
+
+    const refreshed = await chatPage(storage);
+    refreshed.app.state.chatBusy = false;
+    await refreshed.open("s");
+    assert.deepEqual(pending(), both);
+    assert.match(refreshed.bar.innerHTML, /第一句原文/);
+    await loadPage(refreshed, "s");
+    assert.deepEqual(pending(), both.slice(1));
+    assert.doesNotMatch(refreshed.bar.innerHTML, /第一句原文/);
+    refreshed.click("resend", second.messageId);
+    assert.equal(refreshed.input.value, second.text);
+    assert.equal(refreshed.app.chatWS.sent.length, 0);
+  });
+}
+
 test("明确已送达、已去重的补充不会作为断线草稿再出现，存储不可写时仍能在本页取回", async () => {
   const storage = new Map<string, string>();
   const { app, send, emit, input, bar, click } = await chatPage(storage);
