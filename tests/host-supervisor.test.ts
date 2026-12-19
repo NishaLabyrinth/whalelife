@@ -4,9 +4,9 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { fork } from "node:child_process";
+import { fork, spawn } from "node:child_process";
 import { once } from "node:events";
-import { cp, mkdir, readFile, rename, stat, writeFile } from "node:fs/promises";
+import { cp, mkdir, readdir, readFile, rename, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { setTimeout as wait } from "node:timers/promises";
@@ -139,6 +139,119 @@ test("failure to write the update journal rejects that request and keeps the run
   assert.equal(await runHostSupervisor(root), 0);
   assert.match(await readFile(join(root,"rejected"),"utf8"), /无法准备本体更新/);
 });
+async function holdStateMirror(t: import("node:test").TestContext, directory: string) {
+  // FileShare.ReadWrite admits ordinary readers but deliberately omits FileShare.Delete.
+  const holder = spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
+    "$f=[IO.File]::Open('state.json','Open','Read','ReadWrite');try{[Console]::WriteLine('locked');[Console]::In.ReadLine()|Out-Null}finally{$f.Dispose()}"],
+    { cwd: directory, stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
+  const exited = once(holder, "exit");
+  const release = async () => { if (!holder.stdin.writableEnded) holder.stdin.end(); await exited; };
+  t.after(release);
+  await Promise.race([
+    once(holder.stdout, "data").then(([data]) => assert.match(String(data), /locked/)),
+    exited.then(([code]) => { throw Error("文件占用进程提前退出 " + code); }),
+  ]);
+  return { holder, release };
+}
+
+test("Windows retries a transiently locked state.json without restarting the transaction", {
+  skip: process.platform !== "win32",
+}, async t => {
+  const { root, target } = await fixture();
+  await program(target, "0.2.0", "if (process.argv[4] === 'active') setTimeout(ready, 250);");
+  const dir = join(root, ".whalelife-updates");
+  const legacy = JSON.stringify({ active: null, pending: null, lastResult: null });
+  await writeFile(join(dir, "state.json"), legacy);
+  const { release } = await holdStateMirror(t, dir);
+  const done = runHostSupervisor(root);
+  const deadline = Date.now() + 15_000;
+  let staged: string | undefined;
+  while (!staged && Date.now() < deadline) {
+    staged = (await readdir(dir)).find(name => /^state-[\da-f-]+\.tmp$/.test(name));
+    if (!staged) await wait(10);
+  }
+  try {
+    assert.ok(staged);
+    await wait(100);
+    assert.equal(JSON.parse(await readFile(join(dir, staged), "utf8")).phase, "preparing");
+    assert.equal(await readFile(join(dir, "state.json"), "utf8"), legacy);
+    assert.equal((await readHostUpdateState(root)).pending, null);
+  } finally { await release(); }
+  assert.equal(await done, 0);
+  const current = await readHostUpdateState(root);
+  assert.equal(current.active, "0.2.0");
+  assert.deepEqual(JSON.parse(await readFile(join(dir, "state.json"), "utf8")), { ...current, windowsJournal: true });
+  assert.ok(!(await readdir(dir)).some(name => name.endsWith(".tmp")));
+});
+
+test("a persistent Windows lock on state.json rejects activation before stopping the old worker", {
+  skip: process.platform !== "win32",
+}, async t => {
+  const { root, target } = await fixture();
+  const dir = join(root, ".whalelife-updates");
+  const initial = { active: null, pending: null, lastResult: null };
+  await program(root, "0.1.0", `
+    setTimeout(async () => {
+      try { await updates.activate("0.2.0"); }
+      catch (error) {
+        writeFileSync(join(root, "rejected"), JSON.stringify({message:error.message, serving:!starting()}));
+        ready();
+      }
+    }, 300);
+  `);
+  await program(target, "0.2.0", "setTimeout(ready, 950);");
+  await writeFile(join(dir, "state.json"), JSON.stringify(initial));
+  const { holder } = await holdStateMirror(t, dir);
+  assert.equal(await runHostSupervisor(root), 0);
+  const error = JSON.parse(await readFile(join(root, "rejected"), "utf8"));
+  assert.equal(error.serving, true);
+  assert.match(error.message, /state\.json.*(EPERM|EBUSY|EACCES).*占用/);
+  assert.equal(holder.exitCode, null);
+  assert.deepEqual(await readHostUpdateState(root), initial);
+  assert.equal(await readFile(join(dir, "state.json"), "utf8"), JSON.stringify(initial));
+  assert.ok(!(await readdir(dir)).some(name => name.endsWith(".tmp")));
+});
+
+for (const replaced of [false, true]) test(
+  "Windows recovery while state.json is locked " + (replaced ? "rejects a mismatched mirror" : "serves the old release without replaying recovery"),
+  { skip: process.platform !== "win32" }, async t => {
+    const { root, image } = await fixture(), original = await readFile(image);
+    const dir = join(root, ".whalelife-updates");
+    await writeFile(join(root, "asked"), "yes");
+    await prepareHostBackup(root);
+    await writeFile(image, "trial changed");
+    const interrupted = { active: null, pending: "0.2.0", phase: "trial", preflightOnly: true, lastResult: null };
+    const { DatabaseSync } = await import("node:sqlite");
+    const db = new DatabaseSync(join(dir, "state.sqlite"));
+    try {
+      db.exec("CREATE TABLE host_state (id INTEGER PRIMARY KEY, state TEXT NOT NULL)");
+      db.prepare("INSERT INTO host_state VALUES (1, ?)").run(JSON.stringify(interrupted));
+    } finally { db.close(); }
+    const mirror = JSON.stringify({ ...interrupted, windowsJournal: true, ...(replaced ? {pending:"0.3.0"} : {}) });
+    await writeFile(join(dir, "state.json"), mirror);
+    const { holder, release } = await holdStateMirror(t, dir);
+    if (replaced) {
+      await assert.rejects(runHostSupervisor(root), /state\.json.*占用/);
+      assert.deepEqual(await readHostUpdateState(root), interrupted);
+      assert.equal(await readFile(join(dir, "state.json"), "utf8"), mirror);
+      return;
+    }
+    assert.equal(await runHostSupervisor(root), 0);
+    assert.equal(holder.exitCode, null);
+    assert.deepEqual(await readFile(image), original);
+    const restored = await readHostUpdateState(root);
+    assert.equal(restored.pending, null);
+    assert.equal(restored.active, null);
+    assert.equal(restored.lastResult?.status, "rolled-back");
+    assert.match(restored.lastResult!.message, /state\.json.*占用.*state\.sqlite/);
+    assert.equal(await readFile(join(dir, "state.json"), "utf8"), mirror);
+    await release();
+    await writeFile(image, "accepted after rollback");
+    assert.equal(await runHostSupervisor(root), 0);
+    assert.equal(await readFile(image, "utf8"), "accepted after rollback");
+  });
+
+
 test("interrupted trial recovers its saved image before bringing back the old application", async () => {
   const {root,image} = await fixture(), original = await readFile(image);
   await writeFile(join(root, "asked"), "yes");

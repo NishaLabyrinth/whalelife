@@ -24,7 +24,7 @@ function shutdownTimeout(options: LifecycleOptions) {
 export function installProcessLifecycle(app: ProcessApplication, options: LifecycleOptions = {}) {
   installLogOutputGuards();
   const timeoutMs = shutdownTimeout(options);
-  let closing = false, fatal = false, failed = false, reporting = false;
+  let closing = false, finished = false, fatal = false, failed = false, reporting = false;
   let deadline: ReturnType<typeof setTimeout>;
 
   const report = (message: string, error: unknown) => {
@@ -35,15 +35,22 @@ export function installProcessLifecycle(app: ProcessApplication, options: Lifecy
     finally { reporting = false; }
   };
   const finish = () => {
+    if (finished) return;
+    finished = true;
     clearTimeout(deadline);
-    process.exit(failed ? 1 : 0);
+    if (failed) process.exitCode = 1;
+    if (!process.send) process.exit();
+    // Let IPC and pending close callbacks drain before tearing down the Windows
+    // event loop (#110). A leaked handle must not block the supervisor forever.
+    setTimeout(() => process.exit(), Math.min(timeoutMs, 250)).unref();
+    if (process.connected) process.disconnect();
   };
   const onDeadline = async () => {
     const commit = app.pendingPackageCommit?.();
     if (commit) {
       // A multi-plugin commit can still need to undo an earlier dependency while a later step is running.
       await commit;
-      deadline = setTimeout(onDeadline, timeoutMs);
+      if (!finished) deadline = setTimeout(onDeadline, timeoutMs);
       return;
     }
     failed = true;
