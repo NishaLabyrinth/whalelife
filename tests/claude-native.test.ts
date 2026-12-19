@@ -869,7 +869,9 @@ test("official Claude with incompatible parameter keeps standard layout across t
     assert.equal(req.body.temperature, 0.3);
     assert.equal(req.body.messages[0].role, "system");
     assert.match(req.body.messages[0].content, /测试事实：住海边/);
-    assert.match(req.body.messages[0].content, /【主干时间】/);
+    assert.doesNotMatch(req.body.messages[0].content, /【主干时间】/);
+    assert.equal(req.body.messages.at(-2).role, "user");
+    assert.match(req.body.messages.at(-2).content, /【主干时间】/);
     assert.doesNotMatch(JSON.stringify(req.body.messages.slice(1)), /测试事实：住海边|【WhaleLife 本轮参考资料】/);
   }
 });

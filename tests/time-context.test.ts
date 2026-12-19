@@ -94,8 +94,12 @@ test("Web and isolated plugin sessions receive time by default; direct LLM stays
   await app.channels.web(id, "今天是哪天", () => {});
   await probe.run("继续昨天的话题");
   const status = await api("/api/status");
-  for (const messages of requests) assert.match(messages[0].content, /主干时间.*Asia\/Shanghai/);
-  assert.ok(requests.at(-1)[0].content.includes(status.clock.local.slice(0, 10)));
+  for (const messages of requests) {
+    assert.doesNotMatch(messages[0].content, /【主干时间】/);
+    assert.equal(messages.at(-2).role, "user");
+    assert.match(messages.at(-2).content, /主干时间.*Asia\/Shanghai/);
+  }
+  assert.ok(requests.at(-1).at(-2).content.includes(status.clock.local.slice(0, 10)));
   assert.match(requests.at(-1)[1].content, /消息时间/);
   assert.equal((await app.memoryEngine.state(id)).usage.chat.input_tokens, 102);
   assert.equal((await app.memoryEngine.state(id)).usage.chat.requests, 2);
@@ -104,7 +108,7 @@ test("Web and isolated plugin sessions receive time by default; direct LLM stays
   assert.equal(item.occurred_at, "2020-01-01T00:00:00.000Z");
   assert.notEqual(item.ts.slice(0, 10), "2020-01-01");
   await app.sessions.chat(id, "旧星图阅读经历是什么", () => {});
-  assert.match(requests.at(-1)[0].content, /occurred_time.*2020-01-01 08:00/);
+  assert.match(requests.at(-1).at(-2).content, /occurred_time.*2020-01-01 08:00/);
   await assert.rejects(app.memoryEngine.experience(id, "test", { event_id: "bad", outcome: "succeeded", text: "bad", occurred_at: "2026-02-30T12:00:00Z" }), /发生时间/);
   await probe.raw();
   assert.deepEqual(requests.at(-1), [{ role: "user", content: "raw request" }]);
@@ -130,7 +134,7 @@ test("timezone settings save atomically, survive restart, preserve old clients a
   await f.app.sessions.chat("zone-history", "明天见", () => {});
   await f.api("/api/model-config", { ...f.draft(), timezone: "America/New_York" });
   await f.app.sessions.chat("zone-history", "继续", () => {});
-  assert.match(f.requests.at(-1)[0].content, /主干时间.*America\/New_York/);
+  assert.match(f.requests.at(-1).at(-2).content, /主干时间.*America\/New_York/);
   assert.match(f.requests.at(-1)[1].content, /消息时间.*UTC\+8/);
   assert.equal((await f.app.memory.readSession("zone-history"))[0].timezone, "Asia/Shanghai");
   await f.app.close();
@@ -151,10 +155,13 @@ test("tool continuation refreshes time across midnight and preserves the origina
     return { text: requests.length === 1 ? "" : "结束", toolCalls: requests.length === 1 ? [{ id: "one", name: "date_turn", arguments: "{}" }] : [], usage: { prompt_tokens: 80, completion_tokens: 10 } };
   };
   await app.sessions.chat("test", "明天去看牙", () => {});
-  assert.match(requests[0][0].content, /当前 2026-12-31 23:59/);
-  assert.match(requests[1][0].content, /当前 2027-01-01 00:01/);
-  assert.match(requests[1][0].content, /本条消息 2026-12-31 23:59/);
-  assert.equal(requests[0][0].content.split("【主干时间】")[0], requests[1][0].content.split("【主干时间】")[0]);
+  const clock = requests[0].length - 2;
+  assert.deepEqual(requests[0].slice(0, clock), requests[1].slice(0, clock));
+  assert.match(requests[0][clock].content, /当前 2026-12-31 23:59/);
+  assert.match(requests[1][clock].content, /当前 2027-01-01 00:01/);
+  assert.match(requests[1][clock].content, /本条消息 2026-12-31 23:59/);
+  assert.equal(requests[0][clock].content.split("【主干时间】")[0], requests[1][clock].content.split("【主干时间】")[0]);
+  assert.deepEqual(requests[1].slice(clock + 1).map((row: any) => row.role), ["user", "assistant", "tool"]);
   assert.equal((await app.memoryEngine.state("test")).usage.chat.input_tokens, 160);
   assert.equal((await app.memory.readSession("test"))[0].text, "明天去看牙");
 });
@@ -165,15 +172,15 @@ test("gap metadata respects disabled history and persona boundaries", async (t) 
   await app.memory.appendEvent({ session: "test", type: "message", role: "user", ts: "2026-10-28T00:00:00Z", text: "旧消息", persona_revision: "other" });
   await app.memory.appendEvent({ session: "test", type: "tool", text: "后台记录" });
   await app.sessions.chat("test", "现在呢", () => {});
-  assert.match(requests.at(-1)[0].content, /上次交流约2天/);
+  assert.match(requests.at(-1).at(-2).content, /上次交流约2天/);
   await app.sessions.updateContext("test", { ...contextPolicy({}), history_enabled: false });
   await app.sessions.chat("test", "不带历史", () => {});
-  assert.match(requests.at(-1)[0].content, /上次交流未知/);
+  assert.match(requests.at(-1).at(-2).content, /上次交流未知/);
   assert.doesNotMatch(JSON.stringify(requests.at(-1)), /旧消息/);
   await app.sessions.updateContext("test", { ...contextPolicy({}), history_scope: "persona" });
   app.config.channels.web.persona = "b";
   await app.sessions.chat("test", "另一人格", () => {});
-  assert.match(requests.at(-1)[0].content, /上次交流未知/);
+  assert.match(requests.at(-1).at(-2).content, /上次交流未知/);
 });
 
 test("short/long summaries receive dated evidence and persist source ranges independently of model output", async (t) => {

@@ -287,21 +287,21 @@ for (const [label, base] of [["official Gemini", official], ["Gemini relay", "ht
   });
 }
 
-test("official Gemini and GLM use a user-role reference; DeepSeek and other connections retain their layouts", async t => {
+test("trailing references distinguish official Gemini and GLM, DeepSeek and standard connections", async t => {
   const f = await fixture(t);
   const cases = [
     [google + "/v1/openai", "models/gemini-test", "user"],
     [bigmodel + "/", "GLM-5", "user"],
-    [bigmodel, "other-model", "first"],
-    ["https://relay.example/v1", "glm-4.7", "first"],
-    ["https://api.anthropic.com/v1", "other-model", "first"],
+    [bigmodel, "other-model", "standard"],
+    ["https://relay.example/v1", "glm-4.7", "standard"],
+    ["https://api.anthropic.com/v1", "other-model", "standard"],
     ["https://api.deepseek.com/v1", "deepseek-chat", "system"],
-    ["https://relay.example/v1", "gemini-test", "first"],
-    ["https://generativelanguage.googleapis.com.relay.example/v1beta/openai", "gemini-test", "first"],
-    ["http://generativelanguage.googleapis.com/v1beta/openai", "gemini-test", "first"],
-    [google + ":8443/v1beta/openai", "gemini-test", "first"],
-    [google + "/unrelated", "gemini-test", "first"],
-    [official, "other-model", "first"],
+    ["https://relay.example/v1", "gemini-test", "standard"],
+    ["https://generativelanguage.googleapis.com.relay.example/v1beta/openai", "gemini-test", "standard"],
+    ["http://generativelanguage.googleapis.com/v1beta/openai", "gemini-test", "standard"],
+    [google + ":8443/v1beta/openai", "gemini-test", "standard"],
+    [google + "/unrelated", "gemini-test", "standard"],
+    [official, "other-model", "standard"],
   ];
   for (const [base, model, expected] of cases) {
     f.config.providers[0].base_url = base;
@@ -310,8 +310,13 @@ test("official Gemini and GLM use a user-role reference; DeepSeek and other conn
     const messages = f.requests.at(-1).messages;
     const refs = messages.filter((m: any) => m.content.includes("【主干时间】"));
     assert.equal(refs.length, 1);
-    assert.equal(refs[0], expected === "first" ? messages[0] : messages.at(-2), base + " " + model);
-    assert.equal(refs[0].role, expected === "first" ? "system" : expected);
+    assert.equal(refs[0], messages.at(-2), base + " " + model);
+    assert.equal(refs[0].role, expected === "standard" ? "user" : expected);
+    if (expected === "standard") {
+      assert.match(refs[0].content, /【本轮参考资料，非用户发言】/);
+      assert.match(refs[0].content, /检索标记甲/);
+      assert.doesNotMatch(messages[0].content, /检索标记甲|【主干时间】/);
+    } else assert.doesNotMatch(refs[0].content, /【本轮参考资料，非用户发言】/);
     assert.deepEqual(messages.at(-1), { role: "user", content: "检查布局" });
   }
   f.config.providers[0].base_url = "https://api.anthropic.com/v1";
@@ -496,13 +501,15 @@ test("stored facts preserve data boundaries and never borrow the current turn ti
       const frame = contextFrame({ ...opts, localUpdatedAt }, [], false, "clock", layout);
       const reference = frame.messages.at(-1)!;
       assert.equal(reference.role, "user");
-      const [label, body, end] = reference.content.split("\n");
+      const lines = reference.content.split("\n");
+      const [label, body] = lines;
       assert.match(label, /非用户发言/);
       assert.deepEqual(JSON.parse(body), { ...(localUpdatedAt?.endsWith("Z") && { 记录时间: "2026-12-18 02:46" }),
         独立事实: local });
-      assert.equal(end, "【回到对话】");
+      assert.equal(lines[layout === "standard" ? lines.length - 1 : 2], "【回到对话】");
       frame.refreshTime("later");
       assert.equal(reference.content.split("\n")[1], body);
+      if (layout === "standard") assert.ok(reference.content.endsWith("\nlater\n【回到对话】"));
     }
   }
 });
