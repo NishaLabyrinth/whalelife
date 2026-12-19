@@ -23,9 +23,8 @@ function transport(t: TestContext, reply: (r: Request, signal: AbortSignal) => R
   const requests: Request[] = [];
   t.mock.method(globalThis, "fetch", async (_url: unknown, init: any) => {
     const body = JSON.parse(init.body), penultimate = body.messages.at(-2);
-    const system = body.messages.find((m: any) => m.role === "system" && m.content.includes("本轮合成回执码为"));
     const request = { body, round: Math.floor(requests.length / 2) + 1, isStable: penultimate.role === "system",
-      code: system.content.match(/本轮合成回执码为 ([0-9A-F]{6})/)[1] };
+      code: penultimate.content.match(/本轮合成回执码为 ([0-9A-F]{6})/)[1] };
     requests.push(request);
     return reply(request, init.signal);
   });
@@ -63,10 +62,13 @@ test("the production SSE path runs bounded interleaved frames with identical pai
   for (let i = 0; i < requests.length; i += 2) {
     const [a, b] = requests.slice(i, i + 2);
     assert.equal(a.code, b.code); assert.deepEqual(a.body.messages.at(-1), b.body.messages.at(-1));
-    const history = (r: Request) => r.body.messages.filter((m: any) => m.role !== "system");
-    assert.deepEqual(history(a), history(b)); assert.equal(history(a).length, 69 + i);
+    const history = (r: Request) => r.body.messages.slice(1, -2);
+    assert.deepEqual(history(a), history(b)); assert.equal(history(a).length, 68 + i);
     assert.ok(!a.body.messages.at(-1).content.includes(a.code));
     for (const r of [a, b]) {
+      assert.equal(r.body.messages[0].role, "system");
+      assert.equal(r.body.messages.at(-2).role, r.isStable ? "system" : "user");
+      assert.doesNotMatch(JSON.stringify(r.body.messages.slice(0, -2)), /本轮合成回执码为/);
       assert.deepEqual(Object.keys(r.body).sort(), ["max_tokens", "messages", "model", "stream", "stream_options", "thinking", "provider", "temperature"].sort());
       assert.deepEqual(r.body.thinking, saved.parameters.thinking); assert.equal(r.body.model, saved.model);
       assert.deepEqual(r.body.provider, saved.parameters.provider); assert.equal(r.body.temperature, saved.parameters.temperature);

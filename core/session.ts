@@ -267,6 +267,7 @@ export class Sessions {
     const overview = legacy && policy.history_enabled ? (engine ? await engine.readSummary(id, summaryKey) : await this.services.memory.readSummary(summaryKey)) : "";
     const previewAt = new Date().toISOString();
     const materials = { persona: p, facts, origin: source, zone, engine: !!engine, local: local.text,
+      localUpdatedAt: local.updated_at,
       chatReceivedAt: policy.memory_mode === "full" && policy.history_enabled && selected.every((row: any) => row.type === "message")
         ? previewAt : undefined,
       snippets: recalledMaterial(recalled.items, zone), overview, overviewSource: legacy && engine ? await engine.summaryState(id, summaryKey) : {},
@@ -718,7 +719,8 @@ export class Sessions {
         policy.history_enabled && shortRows.every((row: any) => row.type === "message");
       const materials = (compressed = shortSummary) => ({ persona: p, facts, origin: source.origin,
         chatReceivedAt: plainChat ? receivedAt : undefined,
-        zone, engine: !!engine && !isolated, local: local.text, snippets, overview: summary, overviewSource: summaryOrigin,
+        zone, engine: !!engine && !isolated, local: local.text, localUpdatedAt: local.updated_at,
+        snippets, overview: summary, overviewSource: summaryOrigin,
         short: compressed, shortSource: short.checkpoint, diaries: diaryApplied ? diary.entries : [] });
       const timing = () => timeContext(zone, receivedAt, policy.history_enabled ? history : []);
       const limit = await this.modelLimit(p.provider, signal);

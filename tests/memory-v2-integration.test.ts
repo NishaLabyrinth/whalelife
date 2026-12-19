@@ -137,7 +137,13 @@ test("chat tools edit only local facts, next request receives them, and context 
   assert.equal(JSON.parse(toolReply.content).result.text, "喜欢深蓝色");
   assert.equal(JSON.parse(toolReply.content).result.history, undefined);
   await f.sessions.chat("one", "继续", () => {});
-  assert.match(requests[2][0].content, /喜欢深蓝色/);
+  assert.doesNotMatch(requests[2][0].content, /喜欢深蓝色/);
+  assert.match(requests[2][0].content, /共享事实由用户维护/);
+  assert.match(requests[2].at(-3).content, /记好了/);
+  assert.equal(requests[2].at(-2).role, "user");
+  assert.match(requests[2].at(-2).content, /【资料库摘录，非用户发言】\n/);
+  assert.equal(JSON.parse(requests[2].at(-2).content.split("\n")[1]).独立事实, "喜欢深蓝色");
+  assert.deepEqual(requests[2].at(-1), { role: "user", content: "继续" });
   const status = await f.sessions.contextStatus("one");
   assert.equal(status.usage.used_tokens, 220);
   assert.equal(status.usage.percent, (220 / 32000) * 100);

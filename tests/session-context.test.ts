@@ -155,8 +155,10 @@ test("per-session settings control actual history, facts and summary sent to the
   };
   await f.sessions.updateContext("one", policy);
   await f.sessions.chat("one", "独立问题", () => {});
-  assert.equal(f.requests[1].length, 2);
-  assert.ok(!JSON.stringify(f.requests[1]).includes("只存在于"));
+  assert.deepEqual(f.requests[1].map((m: any) => m.role), ["system", "user", "user"]);
+  assert.match(f.requests[1][1].content, /【主干时间】.*上次交流未知/);
+  assert.equal(f.requests[1][2].content, "独立问题");
+  assert.doesNotMatch(JSON.stringify(f.requests[1]), /只存在于|旧人格的历史|【历史来源/);
   assert.equal((await f.memory.sessionMeta("one")).name, "保留名字");
   await f.sessions.updateContext("one", {
     ...policy,
