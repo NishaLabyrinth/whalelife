@@ -31,10 +31,10 @@ window.WHALELIFE_CATALOG = {
     },
     {
       "id": "autonomy",
-      "version": "0.6.3",
+      "version": "0.7.0",
       "name": "自主性",
       "author": "iinukami 和贡献者",
-      "description": "让伙伴记下未完成的念头和约定，在你允许的时段主动接续对话。",
+      "description": "在允许的时段主动接续对话，记下念头和约定。宿主支持时可按需浏览商店，申请安装或更新插件。",
       "repository": "https://github.com/iinukami/whalelife-plugin-autonomy",
       "installation": "https://github.com/iinukami/whalelife-plugin-autonomy/blob/main/README.md#开发与构建",
       "feedback": "https://github.com/iinukami/whalelife-plugin-autonomy/issues",
