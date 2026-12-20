@@ -21,6 +21,8 @@ import { CommunityPackages, installedCommunityPackages, type ReviewedCommunityEn
 import { readPublishedCommunityReviews } from "./community-reviews.ts";
 import { validPluginId } from "./plugin-state.ts";
 import { PluginUpdates } from "./plugin-updates.ts";
+import { Marketplace } from "./marketplace.ts";
+import { MarketplacePackages } from "./marketplace-packages.ts";
 import { officialUpdateEntries, readOfficialUpdateEntries } from "./official-update-registry.ts";
 import { HostUpdates } from "./host-updates.ts";
 import { CacheDiagnostics } from "./cache-diagnostics.ts";
@@ -149,6 +151,10 @@ export async function startWeb(config: any, services: any, runtime: any) {
     (await reviewedManager(reviews, ids, registry)).compatibleUpdateVersions(ids));
   let officialRead: ReturnType<typeof official.list> | undefined;
   let lastOfficial: { time: number; result: Awaited<ReturnType<typeof official.list>> } | undefined;
+  const marketplace = runtime.setMarketplace && new Marketplace(runtime,
+    new MarketplacePackages(runtime, lifetime.signal, () => { lastOfficial = undefined; }),
+    () => lifetime.signal.aborted || !!services.hostStarting?.());
+  if (marketplace) runtime.setMarketplace(marketplace);
   function officialList(forNotice = false) {
     if (officialRead) return officialRead;
     // A concurrently opened management page already checks file ownership. Brief reuse
@@ -173,6 +179,7 @@ export async function startWeb(config: any, services: any, runtime: any) {
     "official-plugins.js",
     "community-icons.js",
     "plugin-store.js",
+    "marketplace.js",
     "plugin-updates.js",
     "host-updates.js",
     "console-access.js",
@@ -272,7 +279,7 @@ export async function startWeb(config: any, services: any, runtime: any) {
           const tab = randomBytes(16).toString("hex");
           if (transferTabs.size >= 512) transferTabs.delete(transferTabs.keys().next().value!);
           transferTabs.set(tab, authorized(req) ? loginToken(req) : undefined);
-          html = html.replace("<head>", `<head><meta name="wl-persona-tab" content="${tab}">`);
+          html = html.replace("<head>", `<head><meta name="wl-persona-tab" content="${tab}"><meta name="wl-market-tab" content="${tab}">`);
         }
         res.end(html);
         return;
@@ -297,6 +304,25 @@ export async function startWeb(config: any, services: any, runtime: any) {
         return send(200, { ok: true });
       }
       if (!authorized(req)) return send(401, { error: "请先登录" });
+      if (marketplace && pathname === "/api/marketplace" && req.method === "GET")
+        return send(200, await marketplace.view());
+      if (marketplace && req.method === "POST" &&
+          (pathname === "/api/marketplace/settings" || pathname === "/api/marketplace/decide")) {
+        const { origin, referer } = req.headers;
+        const site = req.headers["sec-fetch-site"], dest = req.headers["sec-fetch-dest"];
+        if (!origin || referer !== origin + "/" || (site && site !== "same-origin") || (dest && dest !== "empty") ||
+            req.headers["content-type"]?.split(";")[0].trim() !== "application/json")
+          return send(403, { error: "请从主干控制台处理商店申请。" });
+        const { tab, ...input } = (await body(req, 4096)) ?? {};
+        const session = loginToken(req);
+        if (!transferTabs.has(tab) || (transferTabs.get(tab) ?? session) !== session)
+          return send(403, { error: "控制台窗口已失效，请刷新后再试。" });
+        transferTabs.set(tab, session);
+        const valid = () => transferTabs.get(tab) === session && authorized(req) && access.allows(req);
+        if (pathname.endsWith("/settings")) await marketplace.configure(input, valid);
+        else await marketplace.decide(input, valid);
+        return send(200, await marketplace.view());
+      }
       if (pathname === "/api/persona/transfer" && req.method === "POST") {
         const { origin, referer } = req.headers;
         const site = req.headers["sec-fetch-site"], dest = req.headers["sec-fetch-dest"];
@@ -662,6 +688,32 @@ export async function startWeb(config: any, services: any, runtime: any) {
       }
       if (req.method === "POST" && req.url === "/api/persona/config")
         return send(200, await savePersona(await body(req)));
+      if (req.method === "POST" && req.url === "/api/persona/delete") {
+        if (req.headers["content-type"]?.split(";")[0].trim().toLowerCase() !== "application/json")
+          return send(415, { error: "请使用 JSON 提交删除确认" });
+        const input = await body(req);
+        const ensureIdle = () => {
+          if (sessions.memoryMaintenance || sessions.blockedSessions.size)
+            throw Object.assign(Error("记忆维护中，请稍后重试"), { status: 409 });
+          if (sessions.locks.size || sessions.channelOperations.size || sessions.diaries.busy())
+            throw Object.assign(Error("会话正在处理消息或整理日记，请结束后再删除人格"), { status: 409 });
+          if (sessions.diaries.waitingForBudget(input?.id))
+            throw Object.assign(Error("该人格仍有日记等待额度恢复，请整理完成后再删除"), { status: 409 });
+        };
+        ensureIdle();
+        const result = await memory.serial(async () => {
+          let release: (() => void) | undefined;
+          try {
+            return await services.modelConfig.deletePersona(input, () => {
+              ensureIdle();
+              release = channels.reservePersonaRemoval(input.id);
+            });
+          } finally {
+            release?.();
+          }
+        });
+        return send(200, result);
+      }
       if (req.method === "POST" && req.url === "/api/persona") {
         const input = await body(req);
         const snapshot = services.modelConfig.snapshot();

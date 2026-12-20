@@ -160,6 +160,7 @@ export class Channels {
   sessions: Sessions;
   config: any;
   private registrations = new Map<string, Registration>();
+  private removingPersonas = new Set<string>();
   private flights = new Map<string, { fingerprint?: string; promise: Promise<ChannelResult> }>();
   private inputTurns = new Map<Registration, Map<string, { fingerprint: string; promise: Promise<ChannelTurn> }>>();
   private transportQueues = new Map<string, Promise<unknown>>();
@@ -757,6 +758,16 @@ export class Channels {
       origin: { plugin: "core", channel: "web", platform: "控制台" },
       ...this.policy({ id: "web", account: "local" }) }, onChunk, onContext, expectedPersona, images, input));
   }
+  // A plugin may bind an ID directly without adding it to config.channels.
+  // Keep registration and the final configuration rename mutually exclusive.
+  reservePersonaRemoval(id: string) {
+    for (const { adapter } of this.registrations.values()) {
+      if (adapter.personaMode !== "active" && this.policy(adapter).persona === id)
+        throw Object.assign(Error("仍有渠道指定了该人格，请先更换渠道的人格设置"), { status: 409 });
+    }
+    this.removingPersonas.add(id);
+    return () => this.removingPersonas.delete(id);
+  }
   register(adapter: ChannelAdapter, owner = "core"): ChannelHandle {
     if (this.closing) throw Error("渠道服务已关闭");
     if (!adapter || !/^[a-z][a-z0-9-]{0,39}$/.test(adapter.id) || adapter.id === "web")
@@ -767,7 +778,7 @@ export class Channels {
     if (adapter.describeImages !== undefined && typeof adapter.describeImages !== "function") throw Error("渠道 describeImages 必须是函数");
     if (adapter.personaMode !== undefined && (adapter.personaMode !== "active" || adapter.persona !== undefined))
       throw Error("渠道 personaMode 只支持 active，且不能同时指定固定 persona");
-    this.policy(adapter);
+    if (this.removingPersonas.has(this.policy(adapter).persona)) throw Error("该人格正在删除，请稍后重试");
     const key = this.registrationKey(adapter.id, adapter.account);
     if (this.registrations.has(key)) throw Error("渠道账号已注册");
     const reg = { adapter: { ...adapter }, owner, controller: new AbortController() } as Registration;

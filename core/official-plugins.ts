@@ -589,10 +589,11 @@ export class PluginPackages {
       return { plugins, recognizedRuntimeIds: [...recognized], ...(incomplete && {incomplete:true}) };
     });
   }
-  async apply(input: { id?: unknown; action?: unknown; version?: unknown; planKey?: unknown }) {
+  async apply(input: { id?: unknown; action?: unknown; version?: unknown; planKey?: unknown }, guard?: () => void) {
     return this.runtime.managePackages(async () => {
       const signal = this.runtime.packageSignal;
       signal.throwIfAborted();
+      guard?.();
       const updating = input?.action === "update";
       if (updating && typeof input?.version !== "string") throw Object.assign(Error("请确认目标版本。"), {status:409});
       const runtime = this.runtime, items = await this.snapshot(updating, input?.action === "uninstall" && typeof input.id === "string" ? input.id : undefined);
@@ -668,6 +669,8 @@ export class PluginPackages {
           if (part.entry.community) await this.community!.verify(runtime.root, part.entry, release);
         }
         signal.throwIfAborted();
+        // The requester or its grant may have gone away while the packages were downloading.
+        guard?.();
         finishCommit = runtime.beginPackageCommit();
         if (transactionId) {
           const changes = plan.steps.flatMap(step => {
