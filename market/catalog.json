@@ -1647,11 +1647,11 @@
     {
       "id": "games/duo-rpg",
       "name": "双人跑团",
-      "version": "0.2.12",
+      "version": "0.2.13",
       "author": "SSSSmallSlimeSmile",
       "description": "在游戏平台与当前人格合作跑团，支持导入和分享世界包。改过裁判或开桌设置后，商店可能无法确认原文件并暂停升级。请保留设置和存档。",
       "repository": "https://github.com/SSSSmallSlimeSmile/whalelife-game-duo-rpg",
-      "installation": "https://github.com/SSSSmallSlimeSmile/whalelife-game-duo-rpg/blob/7073bbc4d2d4b7437706e3701ebb2ce455421667/README.md#安装",
+      "installation": "https://github.com/SSSSmallSlimeSmile/whalelife-game-duo-rpg/blob/527eebdc7ef85c378ec2712cf24fdbabc84264ce/README.md#安装",
       "feedback": "https://github.com/SSSSmallSlimeSmile/whalelife-game-duo-rpg/issues",
       "dependencies": [
         "games"
@@ -1659,6 +1659,42 @@
       "collected": "2026-12-15",
       "stars": 0,
       "verifiedReleases": [
+        {
+          "version": "0.2.13",
+          "hostRange": "0.1.16",
+          "platform": "win32",
+          "arch": "x64",
+          "assetUrl": "https://github.com/SSSSmallSlimeSmile/whalelife-game-duo-rpg/releases/download/v0.2.13/duo-rpg-0.2.13.wlpkg.gz",
+          "sizeBytes": 348769,
+          "sha256": "f8e66bcee316d4315ac6653bbb08235ba2c16c6c02624957fe414db8e8556270",
+          "dependencies": {
+            "games": "0.1.15"
+          }
+        },
+        {
+          "version": "0.2.13",
+          "hostRange": "0.1.19",
+          "platform": "linux",
+          "arch": "x64",
+          "assetUrl": "https://github.com/SSSSmallSlimeSmile/whalelife-game-duo-rpg/releases/download/v0.2.13/duo-rpg-0.2.13.wlpkg.gz",
+          "sizeBytes": 348769,
+          "sha256": "f8e66bcee316d4315ac6653bbb08235ba2c16c6c02624957fe414db8e8556270",
+          "dependencies": {
+            "games": "0.1.15"
+          }
+        },
+        {
+          "version": "0.2.13",
+          "hostRange": "0.1.19",
+          "platform": "linux",
+          "arch": "arm64",
+          "assetUrl": "https://github.com/SSSSmallSlimeSmile/whalelife-game-duo-rpg/releases/download/v0.2.13/duo-rpg-0.2.13.wlpkg.gz",
+          "sizeBytes": 348769,
+          "sha256": "f8e66bcee316d4315ac6653bbb08235ba2c16c6c02624957fe414db8e8556270",
+          "dependencies": {
+            "games": "0.1.15"
+          }
+        },
         {
           "version": "0.2.12",
           "hostRange": "0.1.16",
