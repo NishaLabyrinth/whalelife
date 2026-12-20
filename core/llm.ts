@@ -5,6 +5,7 @@
 import type { Logger } from "./logger.ts";
 import type { ModelTool } from "./plugin-api.ts";
 import { InferenceMeter } from "./inference-performance.ts";
+import { finishLabel, type ToolStreamGuard } from "./model-response-error.ts";
 import type { RegisteredToolOrder } from "./tool-order.ts";
 import {
   isOfficialGemini,
@@ -67,7 +68,7 @@ export class LLM {
     this.providers = providers;
     this.resolver = resolver;
   }
-  async chat(opts: any, registeredOrder?: RegisteredToolOrder) {
+  async chat(opts: any, registeredOrder?: RegisteredToolOrder, toolStream?: ToolStreamGuard) {
     opts = {
       ...opts,
       provider:
@@ -175,6 +176,7 @@ export class LLM {
           let done = false;
           const handle = (obj: any) => {
             meter?.observe(obj);
+            toolStream?.observe(obj, done, native);
             const observed = obj?.choices?.[0]?.delta;
             const observedReasoning = readReasoningDelta(observed, compatibility);
             trace?.emit("response.chunk", { phase: "sse", raw: obj,
@@ -193,8 +195,7 @@ export class LLM {
             if (typeof choice?.finish_reason === "string") {
               trace?.finish({ finish_reason: choice.finish_reason });
               // Only log known protocol labels; an arbitrary value may contain private text.
-              finishReason = ["stop", "length", "content_filter", "tool_calls", "insufficient_system_resource", "aborted"]
-                .includes(choice.finish_reason) ? choice.finish_reason : "unknown";
+              finishReason = finishLabel(choice.finish_reason);
             }
             const delta = choice?.delta;
             if (opts.onProtocolDelta && delta && typeof delta === "object")
@@ -210,6 +211,11 @@ export class LLM {
             }
             for (const c of delta?.tool_calls ?? []) {
               const index = gemini ? geminiToolIndex(c, calls) : c.index;
+              if (toolStream && (!Number.isSafeInteger(index) || index < 0 || index >= 0xffffffff ||
+                  (c.id && calls[index]?.id && calls[index].id !== c.id))) {
+                toolStream.invalidate();
+                continue;
+              }
               const item = (calls[index] ??= {
                 id: "",
                 name: "",
@@ -268,11 +274,13 @@ export class LLM {
             ...(finishReason === undefined ? {} : { finish_reason: finishReason }),
           });
           if (usage !== undefined) trace?.emit("request.usage", { usage, mode: "snapshot", stage: "final" });
-          const protocolReasoning = reasoning.value(Boolean(opts.tools?.length && calls.some(Boolean)));
+          const toolCalls = calls.filter(Boolean);
+          if (toolCalls.length !== calls.length) toolStream?.invalidate();
+          const protocolReasoning = reasoning.value(Boolean(opts.tools?.length && toolCalls.length));
           const assistantBlocks = claudeStream?.assistantBlocks();
-          trace?.finish({ text, tool_calls: calls.filter(Boolean),
+          trace?.finish({ text, tool_calls: toolCalls,
             ...(protocolReasoning === undefined ? {} : { reasoning_content: protocolReasoning }) });
-          return { text, toolCalls: calls.filter(Boolean), usage,
+          return { text, toolCalls, usage,
             ...(metrics && { performance: metrics }),
             ...(finishReason === undefined ? {} : { finish_reason: finishReason }),
             ...(protocolReasoning === undefined ? {} : { reasoning_content: protocolReasoning }),

@@ -8,10 +8,15 @@ import { EmptyModelResponseError } from "../core/model-response-error.ts";
 import { TOOL_TEXT_NOTICE } from "../core/tool-protocol-text.ts";
 import { temporaryDirectory } from "./temporary-directory.ts";
 
-type Reply = { text?: string | string[]; reasoning?: string; finish?: string; tool?: true | string; done?: false };
+type Reply = { text?: string | string[]; reasoning?: string; finish?: string; tool?: true | string; done?: false; frames?: object[] };
 const privateThought = "SYNTHETIC_PRIVATE_THOUGHT_NOT_HISTORY";
 function respond(res: ServerResponse, reply: Reply) {
   res.writeHead(200, { "Content-Type": "text/event-stream" });
+  if (reply.frames) {
+    for (const frame of reply.frames) res.write("data: " + (frame === doneFrame ? "[DONE]" : JSON.stringify(frame)) + "\n\n");
+    res.end(reply.done === false ? "" : "data: [DONE]\n\n");
+    return;
+  }
   const parts = Array.isArray(reply.text) ? reply.text : [reply.text];
   for (const content of parts.slice(0, -1)) {
     res.write("data: " + JSON.stringify({ choices: [{ delta: { content }, finish_reason: null }] }) + "\n\n");
@@ -76,6 +81,108 @@ for (const [finish, reason, expected] of [
     assert.equal(rows.filter((row: any) => row.type === "message" && row.role === "assistant").length, 0);
     assert.equal(rows.filter((row: any) => row.type === "message" && row.role === "user").length, 1);
     assert.doesNotMatch(JSON.stringify(rows), new RegExp(privateThought));
+  });
+}
+
+const doneFrame = {};
+const action = (index = 0, args = "{}") => ({
+  index, id: "step-" + index, type: "function", function: { name: "perform_once", arguments: args },
+});
+const toolFrame = (finish?: unknown, calls = [action()]) => ({
+  choices: [{ delta: { reasoning_content: privateThought, tool_calls: calls }, finish_reason: finish }],
+});
+const totals = { choices: [], usage: { prompt_tokens: 43, completion_tokens: 9 } };
+async function archive(f: Awaited<ReturnType<typeof fixture>>) {
+  const dir = join(f.root, "logs/executions", f.id);
+  const [file] = await readdir(dir);
+  return (await readFile(join(dir, file), "utf8")).trim().split("\n").map(line => JSON.parse(line));
+}
+
+for (const [label, frames, reason] of [
+  ["truncation", [toolFrame("length"), totals], "length"],
+  ["filter", [toolFrame("content_filter"), totals], "content_filter"],
+  ["abort", [toolFrame("aborted"), totals], "aborted"],
+  ["resource exhaustion", [toolFrame("insufficient_system_resource"), totals], "insufficient_system_resource"],
+  ["unknown status", [toolFrame("PRIVATE_PROVIDER_VALUE"), totals], "unknown"],
+  ["bad status type", [toolFrame(42), totals], "unknown"],
+  ["missing status with only DONE", [{ ...toolFrame(), usage: totals.usage }], "missing"],
+  ["null status with no trailer", [{ ...toolFrame(null), usage: totals.usage }], "missing"],
+  ["usage before the tool", [totals, toolFrame()], "missing"],
+  ["conflicting terminal frames", [toolFrame("length"), { choices: [{ delta: {}, finish_reason: "tool_calls" }] }, totals], "length"],
+  ["unfinished sibling in a legacy batch", [toolFrame(undefined, [action(), action(1, "{")]), totals], "missing"],
+  ["unfinished sibling in a declared batch", [toolFrame("tool_calls", [action(), action(1, "{")]), totals], "tool_calls"],
+  ["duplicate call ID", [toolFrame("stop", [action(), { ...action(1), id: "step-0" }]), totals], "stop"],
+  ["unknown status even with a usage-only trailer", [toolFrame("PRIVATE_PROVIDER_VALUE"), { usage: totals.usage }], "unknown"],
+  ["missing parallel call", [toolFrame("tool_calls", [action(0), action(2)]), totals], "tool_calls"],
+  ["two IDs on one index", [toolFrame("tool_calls", [action(), { ...action(1), index: 0, function: { name: "", arguments: "" } }]), totals], "tool_calls"],
+  ["late tool after a stop", [{ choices: [{ delta: {}, finish_reason: "stop" }] }, toolFrame(), totals], "stop"],
+  ["late tool after DONE", [doneFrame, toolFrame("tool_calls"), totals], "tool_calls"],
+  ["empty call ID", [toolFrame(undefined, [{ ...action(), id: "" }]), totals], "missing"],
+] as const) {
+  test("no host tools or replay on " + label + ", usage and safe finish status survive", async t => {
+    const f = await fixture(t, [{ frames: [...frames] }]);
+    await assert.rejects(f.chat(), /未执行本批工具/);
+    assert.equal(f.actions(), 0);
+    assert.equal(f.requests.length, 1);
+    assert.equal((await f.app.memoryEngine.state(f.id)).usage.chat.input_tokens, 43);
+    const rows = await archive(f);
+    assert.equal(rows.find(row => row.kind === "model_result").data.finish_reason, reason);
+    assert.ok(rows.some(row => row.kind === "blocked" && row.data.reason === "incomplete_tool_response"));
+    assert.ok(!rows.some(row => row.kind === "tool_start"));
+    assert.doesNotMatch(JSON.stringify(rows), /PRIVATE_PROVIDER_VALUE|SYNTHETIC_PRIVATE_THOUGHT/);
+  });
+}
+
+test("a declared but absent tool batch never commits a successful response", async t => {
+  const f = await fixture(t, [{ text: "合成前言", finish: "tool_calls" }]);
+  await assert.rejects(f.chat(), /未执行本批工具/);
+  assert.ok((await archive(f)).some(row => row.kind === "blocked" && row.data.reason === "missing_tool_calls"));
+  assert.equal(f.requests.length, 1);
+  assert.equal(f.actions(), 0);
+});
+
+test("direct plugin LLM replies keep their optional status and do not dispatch host tools", async t => {
+  const f = await fixture(t, [{ frames: [toolFrame()] }, { frames: [toolFrame("PRIVATE_PROVIDER_VALUE")] }]);
+  const input = { model: "chat", messages: [{ role: "user", content: "合成请求" }] };
+  const first = await f.app.llm.chat(input);
+  assert.equal(Object.hasOwn(first, "finish_reason"), false);
+  assert.equal(first.toolCalls[0].name, "perform_once");
+  const next = await f.app.llm.chat(input);
+  assert.equal(next.finish_reason, "unknown");
+  assert.equal(next.toolCalls.length, 1);
+  assert.equal(f.actions(), 0);
+});
+
+test("a legacy standalone usage frame can omit choices but cannot replace DONE", async t => {
+  const frames = [toolFrame(), { usage: totals.usage }];
+  const f = await fixture(t, [{ frames, done: false }, { frames }, { text: "已完成" }]);
+  await assert.rejects(f.chat(), /模型流意外中断/);
+  assert.equal(f.actions(), 0);
+  assert.equal(await f.chat("再次请求"), "已完成");
+  assert.equal(f.actions(), 1);
+});
+
+test("a later rejected tool batch does not repeat or erase a previous action", async t => {
+  const f = await fixture(t, [
+    { frames: [toolFrame("tool_calls"), totals] },
+    { frames: [toolFrame("aborted"), totals] },
+  ]);
+  await assert.rejects(f.chat(), /未执行本批工具/);
+  assert.equal(f.actions(), 1);
+  assert.equal(f.requests.length, 2);
+  const rows = await archive(f);
+  assert.deepEqual(rows.filter(row => row.kind === "model_result").map(row => row.data.finish_reason), ["tool_calls", "aborted"]);
+  assert.equal(rows.filter(row => row.kind === "tool_result").length, 1);
+});
+
+for (const finish of ["tool_calls", "stop", undefined]) {
+  test("complete streamed batch with " + (finish ?? "legacy usage trailer") + " executes once", async t => {
+    const f = await fixture(t, [{ frames: [toolFrame(finish), totals] }, { text: "完成" }]);
+    assert.equal(await f.chat(), "完成");
+    assert.equal(f.actions(), 1);
+    const rows = await archive(f);
+    assert.deepEqual(rows.filter(row => row.kind === "model_result").map(row => row.data.finish_reason), [finish ?? "missing", "stop"]);
+    assert.equal(rows.find(row => row.kind === "model_result").data.tool_completion, finish ? undefined : "legacy_trailer");
   });
 }
 

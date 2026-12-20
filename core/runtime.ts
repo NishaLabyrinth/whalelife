@@ -97,11 +97,11 @@ export class Runtime {
   }
   async scan() {
     return this.serial(async () => {
-      await mkdir(join(this.root, "plugins"), { recursive: true });
-      for (const dir of await readdir(join(this.root, "plugins"), {
-        withFileTypes: true,
-      }))
-        if (dir.isDirectory() && await this.discoverable(join(this.root, "plugins", dir.name))) await this.loadPath(dir.name);
+      const root = join(this.root, "plugins");
+      await mkdir(root, { recursive: true });
+      for (const dir of await readdir(root, { withFileTypes: true })) {
+        if (dir.isDirectory()) await this.scanDirectory(dir.name, join(root, dir.name));
+      }
       await this.resumeBlocked();
     });
   }
@@ -110,10 +110,16 @@ export class Runtime {
     this.actions = result.catch(() => {});
     return result;
   }
-  /** Uninstall keeps the data directory. Only a directory with a program is a plugin. */
-  private async discoverable(dir: string) {
-    const entries = await readdir(dir);
-    return entries.includes("plugin.yaml") || entries.includes("index.ts");
+  private async scanDirectory(id: string, dir: string) {
+    try {
+      // Uninstall keeps the data directory. Only a directory with a program is a plugin.
+      const entries = await readdir(dir);
+      if (entries.includes("plugin.yaml") || entries.includes("index.ts")) await this.loadPath(id);
+    } catch (error) {
+      // Shutdown and a package transaction must still see failures and stop or roll back.
+      if (this.closing || this.packageCommit) throw error;
+      this.logger.error("插件目录加载失败，已跳过", { id, error });
+    }
   }
   // Inspect only the files of previously active plugins. Importing even a module's
   // top level could perform an irreversible external action during a reversible trial.
@@ -176,7 +182,7 @@ export class Runtime {
     for (const child of dirs) {
       if (!child.isDirectory() || (Array.isArray(record.manifest.sub) && !record.manifest.sub.includes(child.name))) continue;
       const id = record.id + "/" + child.name;
-      if (this.records.get(id)?.parent !== record && await this.discoverable(join(record.dir, "sub", child.name))) await this.loadPath(id);
+      if (this.records.get(id)?.parent !== record) await this.scanDirectory(id, join(record.dir, "sub", child.name));
     }
   }
   async resumeBlocked() {
