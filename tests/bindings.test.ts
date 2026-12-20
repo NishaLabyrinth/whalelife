@@ -1,4 +1,4 @@
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { temporaryDirectory } from "./temporary-directory.ts";
@@ -338,6 +338,117 @@ test("an unchanged persona or failed save never resets the current session", asy
   });
 });
 
+async function pendingPersona(t: TestContext) {
+  const { bindPersonas } = await import(new URL("../core/ui/personas.js", import.meta.url).href);
+  const app = uiFixture(), config = app.state.config;
+  const draft = { name: "临时新建丙", model: "chat-one", prompt: "第一版正文 🐳", dirty: true, configRevision: config.revision };
+  const helper = { ...draft, name: "研究助手", prompt: "另一份未保存的草稿" };
+  Object.assign(app.state, { personaSelection: "new", personaDrafts: { new: draft, helper } });
+  let form: any;
+  const visit = (page: string) => {
+    app.state.page = page;
+    form = null;
+    app.content = {
+      querySelector: (key: string) => key === "#persona-form" ? form : key === "[data-new-persona]" ? {} : null,
+      querySelectorAll: () => [],
+    };
+    if (page !== "personas") return;
+    const d = app.state.personaDrafts[app.state.personaSelection];
+    const controls = ["name", "model", "prompt", "save", "activate", "discard"]
+      .map(key => ({ value: d[key], disabled: false }));
+    const error = { textContent: "" }, status = { textContent: "" };
+    form = { error, elements: Object.assign(controls, { name: controls[0], model: controls[1], prompt: controls[2] }),
+      querySelector: (key: string) => key === "#persona-error" ? error : status };
+    bindPersonas(app);
+  };
+  app.render = () => visit(app.state.page);
+  const notices: string[] = [];
+  app.refreshStatus = async () => {};
+  app.toast = (text: string) => notices.push(text);
+  const created = { id: "three", name: draft.name, model: draft.model, prompt: draft.prompt, revision: "p3" };
+  const success = () => Response.json({ persona: created, config: {
+    ...config, revision: "revision-two", personas: [...config.personas, created],
+  } });
+  let release!: (response: Response) => void;
+  const first = new Promise<Response>(resolve => { release = resolve; });
+  const calls: any[] = [];
+  t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+    assert.equal(url, "/api/persona/config");
+    calls.push(JSON.parse(String(init.body)));
+    return calls.length === 1 ? first : success();
+  });
+  const submit = () => form.onsubmit({ preventDefault() {}, submitter: { value: "save" } });
+  visit("personas");
+  visit("models");
+  visit("personas");
+  assert.equal(form.elements.prompt.value, draft.prompt);
+  assert.equal(form.elements.prompt.disabled, false);
+  const saving = submit();
+  for (let i = 0; i < 2; i++) {
+    visit("models");
+    visit("personas");
+    assert.ok(form.elements.every((el: any) => el.disabled));
+    assert.equal(form.elements.prompt.value, "第一版正文 🐳");
+    await submit();
+  }
+  assert.equal(calls.length, 1);
+  const finish = async (response = success()) => {
+    release(response);
+    await saving;
+  };
+  return { app, get form() { return form; }, visit, finish, submit, calls, notices, draft };
+}
+
+test("a delayed creation locks the same draft on remount and completes once off-page", async t => {
+  const page = await pendingPersona(t);
+  page.visit("models");
+  await page.finish();
+  assert.equal(page.app.state.page, "models");
+  page.visit("personas");
+  assert.equal(page.app.state.personaSelection, "three");
+  assert.equal(page.app.state.personaDrafts.new, undefined);
+  assert.equal(page.app.state.personaDrafts.helper.prompt, "另一份未保存的草稿");
+  assert.equal(page.app.state.config.activePersona, "whale");
+  assert.equal(page.form.elements.prompt.disabled, false);
+  page.form.elements.prompt.value += "\n创建完成后再补写";
+  page.form.oninput();
+  page.visit("models");
+  page.visit("personas");
+  assert.equal(page.form.elements.prompt.value, "第一版正文 🐳\n创建完成后再补写");
+  assert.equal(page.calls.length, 1);
+});
+
+test("failed creation unlocks the remounted form with the original draft for explicit retry", async t => {
+  const page = await pendingPersona(t);
+  await page.finish(Response.json({ error: "模拟写入失败" }, { status: 500 }));
+  assert.equal(page.form.error.textContent, "模拟写入失败");
+  assert.ok(page.form.elements.every((el: any) => !el.disabled));
+  assert.equal(page.app.state.personaDrafts.new, page.draft);
+  assert.equal(page.calls.length, 1);
+  await page.submit();
+  assert.deepEqual(page.calls, [page.calls[0], page.calls[0]]);
+  assert.equal(page.app.state.personaSelection, "three");
+  assert.equal(page.form.elements.prompt.disabled, false);
+});
+
+test("status failure after creation does not re-open the draft or replace another editor", async t => {
+  const page = await pendingPersona(t);
+  page.app.refreshStatus = async () => { throw Error("模拟状态刷新失败"); };
+  page.app.state.personaSelection = "helper";
+  page.visit("personas");
+  assert.equal(page.form.elements.prompt.disabled, false);
+  page.form.elements.prompt.value += "，继续编辑";
+  page.form.oninput();
+  await page.finish();
+  assert.match(page.notices.at(-1)!, /已保存.*刷新状态失败/);
+  assert.equal(page.app.state.personaSelection, "helper");
+  assert.equal(page.form.elements.prompt.value, "另一份未保存的草稿，继续编辑");
+  assert.equal(page.app.state.personaDrafts.three.prompt, page.draft.prompt);
+  assert.equal(page.app.state.personaDrafts.new, undefined);
+  assert.equal(page.app.state.config.activePersona, "whale");
+  assert.equal(page.calls.length, 1);
+});
+
 test("persona save-and-activate keeps the current session and messages", async () => {
   const { bindPersonas } = await import(
     new URL("../core/ui/personas.js", import.meta.url).href
@@ -367,7 +478,7 @@ test("persona save-and-activate keeps the current session and messages", async (
   elements.model = elements[1];
   elements.prompt = elements[2];
   const errorBox = { textContent: "" };
-  const form: any = { elements, querySelector: () => errorBox };
+  const form: any = { elements, querySelector: (key: string) => key === "#persona-error" ? errorBox : { textContent: "" } };
   app.content = {
     querySelector: (key: string) =>
       key === "#persona-form" ? form : key === "[data-new-persona]" ? {} : null,
