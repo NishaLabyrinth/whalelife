@@ -2181,6 +2181,75 @@ window.WHALELIFE_CATALOG = {
         }
       ],
       "icon": "assets/community-icons/dbb26e77133e809a153e9701656e4dabb16a1f82a2c5dff00a2321e5f1beaafa.png"
+    },
+    {
+      "id": "channels-hub",
+      "author": "youning86",
+      "name": "消息渠道中心",
+      "description": "集中管理 QQ、QQ 官方机器人、KOOK、飞书、Telegram 和 Discord，支持多账号与人格路由、群聊规则、名单和限频。需配置相应平台服务。",
+      "repository": "https://github.com/youning86/whalelife-plugin-channels-hub",
+      "feedback": "https://github.com/youning86/whalelife-plugin-channels-hub/issues",
+      "dependencies": [],
+      "collected": "2026-12-20",
+      "stars": 0,
+      "version": "0.1.1",
+      "installation": "https://github.com/youning86/whalelife-plugin-channels-hub/blob/255100deffbd6740b6aa3526616af8d9d31c6e84/README.md",
+      "verifiedReleases": [
+        {
+          "version": "0.1.1",
+          "hostRange": "0.1.28",
+          "platform": "win32",
+          "arch": "x64",
+          "assetUrl": "https://github.com/youning86/whalelife-plugin-channels-hub/releases/download/v0.1.1/channels-hub-0.1.1.wlpkg.gz",
+          "sizeBytes": 1766423,
+          "sha256": "15361a2fa29c0c07351dc480942928e4ea5fe6cdbab30f6edf7a2a8930503abb",
+          "dependencies": {},
+          "bundledPluginIds": [
+            "channels-hub/discord",
+            "channels-hub/feishu",
+            "channels-hub/kook",
+            "channels-hub/qq",
+            "channels-hub/qqofficial",
+            "channels-hub/telegram"
+          ]
+        },
+        {
+          "version": "0.1.1",
+          "hostRange": "0.1.29",
+          "platform": "linux",
+          "arch": "x64",
+          "assetUrl": "https://github.com/youning86/whalelife-plugin-channels-hub/releases/download/v0.1.1/channels-hub-0.1.1.wlpkg.gz",
+          "sizeBytes": 1766423,
+          "sha256": "15361a2fa29c0c07351dc480942928e4ea5fe6cdbab30f6edf7a2a8930503abb",
+          "dependencies": {},
+          "bundledPluginIds": [
+            "channels-hub/discord",
+            "channels-hub/feishu",
+            "channels-hub/kook",
+            "channels-hub/qq",
+            "channels-hub/qqofficial",
+            "channels-hub/telegram"
+          ]
+        },
+        {
+          "version": "0.1.1",
+          "hostRange": "0.1.29",
+          "platform": "linux",
+          "arch": "arm64",
+          "assetUrl": "https://github.com/youning86/whalelife-plugin-channels-hub/releases/download/v0.1.1/channels-hub-0.1.1.wlpkg.gz",
+          "sizeBytes": 1766423,
+          "sha256": "15361a2fa29c0c07351dc480942928e4ea5fe6cdbab30f6edf7a2a8930503abb",
+          "dependencies": {},
+          "bundledPluginIds": [
+            "channels-hub/discord",
+            "channels-hub/feishu",
+            "channels-hub/kook",
+            "channels-hub/qq",
+            "channels-hub/qqofficial",
+            "channels-hub/telegram"
+          ]
+        }
+      ]
     }
   ]
 };
