@@ -18,6 +18,7 @@ type Target = {
   now?: number;
   provider?: { base_url?: string; protocol?: string };
   optimized?: boolean;
+  builtin?: boolean;
   costBaseline?: CacheCostBaseline;
 };
 type Sample = {
@@ -89,13 +90,19 @@ function summarize(samples: Sample[], limited: boolean, target: Target) {
     ? "可读取的近期档案不足以确认该连接的缓存表现。可以继续正常使用。"
     : "最近一次保存配置后，还没有能归属到该连接和模型的近期聊天首轮记录。可以继续正常使用。");
   if (!measured.length) return result("unknown", "近期聊天首轮缺少可用的缓存计量，命中率未知。可以继续正常使用。");
-  const recent = samples.slice(0, 3);
-  if (!target.optimized && !limited && recent.length === 3 && recent.every(s => s.session === recent[0].session &&
-    s.input !== null && s.input >= longInput && s.hit !== null && s.hit / s.input < 0.2) &&
-    recent[0].at - recent[2].at <= 60 * 60_000) {
-    return result("test", "同一会话最近三轮在一小时内均使用长输入，首个请求的缓存命中率都低于 20%。如果实际输入费用让你在意，可以考虑付费对比。");
-  }
   const latest = samples[0];
+  // Do not skip short, unmeasured or unrelated turns to assemble a streak.
+  const lowHits = (turns: number) => samples.length >= turns && samples.slice(0, turns).every(s =>
+    s.session === latest.session && s.input !== null && s.input >= longInput && s.hit !== null && s.hit / s.input < 0.2);
+  if (!target.optimized && !limited && lowHits(3)) {
+    if (latest.at - samples[2].at <= 60 * 60_000)
+      return result("test", "同一会话最近三轮在一小时内均使用长输入，首个请求的缓存命中率都低于 20%。如果实际输入费用让你在意，可以考虑付费对比。");
+    if (!target.builtin) {
+      if (lowHits(6))
+        return result("test", "同一会话最近六轮都是长输入，每轮首个请求的缓存命中率都低于 20%。聊天间隔较长也可能影响命中，付费对比不一定能找到更省钱的排列。");
+      return result("insufficient", "最近三轮长输入的缓存命中率都低于 20%，但时间跨度超过一小时。聊天间隔较长时，需要同一会话连续六轮长输入都低命中才建议付费对比。");
+    }
+  }
   if (latest.input !== null && latest.input >= longInput && latest.hit !== null && latest.hit / latest.input >= 0.5)
     return result("healthy", target.optimized ? "最近一轮长输入已有至少一半命中缓存，命中比例本身无法说明费用变化。"
       : "最近一轮长输入已有至少一半命中缓存，可以沿用当前配置。");

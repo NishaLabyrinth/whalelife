@@ -57,23 +57,45 @@ test("authenticated cache check, paid consent, one-time application and rollback
   const get = (id = model.id) => fetch(url + path + "?model=" + id, {headers: {Cookie: cookie}}).then(r => r.json());
   const post = (action: string, body: any, contentType = "application/json") => fetch(url + path + "/" + action, {
     method: "POST", headers: {Cookie: cookie, "Content-Type": contentType}, body: JSON.stringify(body) });
-  await utimes(file, new Date(0), new Date(Date.now() - 60000));
+  const now = Date.now(), minute = 60_000;
+  await utimes(file, new Date(0), new Date(now - 24 * 60 * minute));
   const original = await readFile(file, "utf8");
   assert.equal((await fetch(url + path + "?model=chat-one")).status, 401);
   assert.equal((await post("test", {}, "text/plain")).status, 415);
   assert.equal((await get()).advice.code, "insufficient");
   assert.equal((await get("builtin")).mode, "builtin");
-  for (let i = 0; i < 3; i++) {
+  const record = async (modelId: string, input: number, hit: number) => {
     const run = await app.executionArchive.start("one", { kind: "conversation" });
-    await run!.write("context", { provider: "relay", model: model.model, model_id: model.id });
+    await run!.write("context", { provider: "relay", model: model.model, model_id: modelId });
     await run!.write("model_start", { round: 1 });
-    await run!.write("model_result", { round: 1, usage: { prompt_tokens: 5000, completion_tokens: 10, prompt_cache_hit_tokens: 0, cost: 0.001, currency: "USD" } });
+    await run!.write("model_result", { round: 1, usage: { prompt_tokens: input, completion_tokens: 10,
+      prompt_cache_hit_tokens: hit, cost: 0.001, currency: "USD" } });
     await run!.end("completed");
-  }
+  };
+  for (let i = 0; i < 3; i++) await record("sibling", 5000, 0);
+  const fast = await get("sibling");
+  assert.equal(fast.advice.code, "test");
+  assert.ok(fast.confirm_token);
+  assert.equal((await get()).advice.code, "insufficient");
+
+  // #105: 12 low-hit first requests. The latest three span 1:53:40.
+  const ages = [...Array.from({ length: 9 }, (_, i) => (11 - i) * 60 * minute),
+    113 * minute + 40_000, 112 * minute + 51_000, 0];
+  t.mock.timers.enable({ apis: ["Date"], now: now - ages[0] });
+  try {
+    for (const age of ages) {
+      t.mock.timers.setTime(now - age);
+      await record(model.id, 30000, 1200);
+    }
+  } finally { t.mock.timers.reset(); }
   const check = await get();
+  assert.equal(check.observed.measured_long_turns, 12);
+  assert.equal(check.observed.cached_input_percent, 4);
   assert.equal(check.advice.code, "test");
   assert.equal(check.mode, "standard");
   assert.ok(check.confirm_token);
+  assert.deepEqual(check.plan, fast.plan);
+  assert.ok(check.plan.max_requests > 0 && check.plan.estimated_input_tokens > 0 && check.plan.max_output_tokens_per_request > 0);
   const confirmed = { model: model.id, revision: check.revision, confirm_token: check.confirm_token, confirm_paid: true };
   assert.equal((await post("test", { ...confirmed, confirm_paid: false })).status, 400);
   assert.equal((await post("test", { ...confirmed, model: "sibling" })).status, 409);
