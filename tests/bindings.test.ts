@@ -510,3 +510,187 @@ test("persona save-and-activate keeps the current session and messages", async (
     globalThis.fetch = originalFetch;
   }
 });
+
+async function deletionPage(t: TestContext) {
+  const { renderPersonas, bindPersonas } = await import(
+    new URL("../core/ui/personas.js", import.meta.url).href
+  );
+  const app = uiFixture(), s = app.state, config = s.config;
+  const messages = [{ role: "assistant", text: "原会话", personaName: "研究助手" }];
+  const locks = {
+    blocked: false,
+    request: async (_key: string, _options: unknown, callback: (lock: unknown) => boolean) =>
+      callback(locks.blocked ? null : {}),
+  };
+  const navigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  t.after(() => {
+    if (navigator) Object.defineProperty(globalThis, "navigator", navigator);
+    else Reflect.deleteProperty(globalThis, "navigator");
+  });
+  Object.defineProperty(globalThis, "navigator", { value: { locks }, configurable: true });
+  const helper = { id: "helper", name: "研究助手", model: "chat-one", prompt: "助手", dirty: false,
+    revision: "helper-original", configRevision: config.revision };
+  Object.assign(s, {
+    page: "personas", session: "keep-me", messages, personaSelection: "helper",
+    personaDrafts: {
+      helper,
+      whale: { ...helper, id: "whale", name: "鲸鲸", prompt: "正在编辑", dirty: true, revision: "whale-original" },
+      new: { name: "待创建", prompt: "旧草稿", dirty: true, configRevision: "older" },
+    },
+  });
+  const calls: unknown[] = [], responses: (Response | Promise<Response>)[] = [];
+  t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+    assert.equal(url, "/api/persona/delete");
+    assert.equal(init.method, "POST");
+    calls.push(JSON.parse(String(init.body)));
+    return responses.shift() ?? Response.json({ ...config, revision: "revision-two", personas: [config.personas[0]] });
+  });
+  let confirm: (() => Promise<void>) | undefined;
+  let markup = "";
+  app.dialog = (_title: string, body: string, submit: () => Promise<void>, _label: string, danger: boolean) => {
+    assert.equal(danger, true);
+    markup = body;
+    confirm = submit;
+  };
+  app.toast = () => {};
+  app.refreshStatus = async () => {};
+  let click: (() => void) | undefined;
+  app.render = () => {
+    const html = renderPersonas(app);
+    const tag = html.match(/<button\b[^>]*\bdata-delete-persona\b[^>]*>/)?.[0];
+    if (tag) assert.match(tag, /\btype=["']button["']/);
+    click = undefined;
+    const button = {
+      disabled: /\bdisabled\b/.test(tag ?? ""),
+      addEventListener: (name: string, fn: () => void) => { if (name === "click") click = fn; },
+    };
+    const form = { elements: [button], querySelector: () => ({ textContent: "" }) };
+    app.content = {
+      querySelector: (key: string) => key === "#persona-form" ? form : key === "[data-new-persona]" ? {} :
+        key === "[data-delete-persona]" && tag ? button : null,
+      querySelectorAll: () => [],
+    };
+    bindPersonas(app);
+    if (button.disabled) click = undefined;
+    return tag;
+  };
+  const open = async () => {
+    confirm = undefined;
+    await click?.();
+    return confirm as (() => Promise<void>) | undefined;
+  };
+  app.render();
+  return { app, s, calls, responses, helper, messages, open, locks, get markup() { return markup; } };
+}
+
+test("persona deletion requires confirmation and preserves the chat and unrelated edits", async t => {
+  const { s, open, calls, messages, helper } = await deletionPage(t);
+  assert.ok(await open()); // Cancel by dismissing the dialog without submitting.
+  assert.equal(calls.length, 0);
+  assert.equal(s.personaDrafts.helper, helper);
+  const confirm = await open();
+  assert.ok(confirm);
+  await confirm();
+  assert.deepEqual(calls, [{ id: "helper", revision: "helper-original", configRevision: "revision-one", confirmed: true }]);
+  assert.equal(s.config.activePersona, "whale");
+  assert.equal(s.personaSelection, "whale");
+  assert.deepEqual(s.config.personas.map((p: any) => p.id), ["whale"]);
+  assert.equal(s.personaDrafts.helper, undefined);
+  assert.equal(s.personaDrafts.whale.prompt, "正在编辑");
+  assert.equal(s.personaDrafts.whale.dirty, true);
+  assert.equal(s.personaDrafts.whale.configRevision, "revision-two");
+  assert.equal(s.personaDrafts.whale.revision, "whale-original");
+  assert.equal(s.personaDrafts.new.configRevision, "older");
+  assert.equal(s.session, "keep-me");
+  assert.equal(s.messages, messages);
+  assert.equal(s.messages[0].text, "原会话");
+});
+
+test("a new, active or sole persona cannot be deleted from the editor", async t => {
+  const { app, s, open, calls } = await deletionPage(t);
+  s.personaSelection = "new";
+  assert.equal(app.render(), undefined);
+  s.personaSelection = "whale";
+  s.personaDrafts.whale.dirty = false;
+  app.render();
+  assert.equal(await open(), undefined);
+  s.config.personas = [s.config.personas[1]];
+  s.config.activePersona = undefined;
+  s.personaSelection = "helper";
+  app.render();
+  assert.equal(await open(), undefined);
+  assert.equal(calls.length, 0);
+});
+
+test("an old deletion dialog cannot delete after navigation or a selection change", async t => {
+  const { s, open, calls } = await deletionPage(t);
+  const confirm = await open();
+  assert.ok(confirm);
+  s.page = "models";
+  await assert.rejects(confirm);
+  s.page = "personas";
+  s.personaSelection = "whale";
+  await assert.rejects(confirm);
+  assert.equal(calls.length, 0);
+});
+
+test("failed deletion retains the editor and can be retried explicitly", async t => {
+  const { s, open, responses, calls, helper } = await deletionPage(t);
+  responses.push(Response.json({ error: "模拟写入失败" }, { status: 500 }));
+  const confirm = await open();
+  assert.ok(confirm);
+  await assert.rejects(confirm, /模拟写入失败/);
+  assert.equal(calls.length, 1);
+  assert.equal(s.personaSelection, "helper");
+  assert.equal(s.personaDrafts.helper, helper);
+  assert.equal(s.config.revision, "revision-one");
+  await confirm();
+  assert.deepEqual(calls, [calls[0], calls[0]]);
+  assert.equal(s.personaDrafts.helper, undefined);
+});
+
+test("late deletion does not take over a newly selected draft or clear a previous conflict", async t => {
+  const { s, app, open, responses, calls } = await deletionPage(t);
+  let release!: (response: Response) => void;
+  responses.push(new Promise<Response>(resolve => { release = resolve; }));
+  const confirm = await open();
+  assert.ok(confirm);
+  const deleting = confirm();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls.length, 1);
+  s.personaSelection = "new";
+  app.render();
+  s.personaDrafts.new.prompt += "，继续写";
+  release(Response.json({ ...s.config, revision: "revision-two", personas: [s.config.personas[0]] }));
+  await deleting;
+  assert.equal(s.personaSelection, "new");
+  assert.equal(s.personaDrafts.new.prompt, "旧草稿，继续写");
+  assert.equal(s.personaDrafts.new.configRevision, "older");
+  assert.equal(s.personaDrafts.helper, undefined);
+});
+
+test("persona deletion blocks unsaved edits here and in another window at confirmation", async t => {
+  const { s, helper, open, calls, locks } = await deletionPage(t);
+  helper.dirty = true;
+  assert.equal(await open(), undefined);
+  helper.dirty = false;
+  const confirm = await open();
+  assert.ok(confirm);
+  locks.blocked = true;
+  await assert.rejects(confirm);
+  locks.blocked = false;
+  helper.dirty = true;
+  await assert.rejects(confirm);
+  assert.equal(calls.length, 0);
+  assert.equal(s.personaDrafts.helper, helper);
+});
+
+test("the deletion dialog escapes the saved persona name", async t => {
+  const page = await deletionPage(t);
+  page.s.config.personas[1].name = page.helper.name = "A&B <img src=x>";
+  page.app.render();
+  assert.ok(await page.open());
+  assert.match(page.markup, /A&amp;B &lt;img src=x&gt;/);
+  assert.doesNotMatch(page.markup, /<img/);
+  assert.equal(page.calls.length, 0);
+});

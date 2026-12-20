@@ -792,6 +792,35 @@ export class ModelConfig {
   savePersona(input: any) {
     return this.persistPersona(input);
   }
+  /** Remove the registration only. A prompt may be shared or supplied by the user. */
+  deletePersona(input: any, beforeCommit: () => void) {
+    const { id: target, revision, configRevision, confirmed } = input ?? {};
+    const task = this.queue.then(async () => {
+      const personaId = id(target, "人格 ID");
+      if (confirmed !== true) throw new ModelConfigError("请先确认删除人格");
+      const raw = await readFile(this.file, "utf8");
+      const conflict = () => new ModelConfigError("配置或人格已更改，请重新读取后再确认删除", 409);
+      if (configRevision !== this.revision || hash(raw) !== configRevision) throw conflict();
+      const disk = parseConfig(raw);
+      if (!Object.hasOwn(disk.personas ?? {}, personaId))
+        throw new ModelConfigError("人格不存在", 404);
+      if (Object.keys(disk.personas).length <= 1)
+        throw new ModelConfigError("至少保留一个人格，请先新建并启用其他人格", 409);
+      if (disk.channels?.web?.persona === personaId)
+        throw new ModelConfigError("请先启用其他人格，再删除当前聊天人格", 409);
+      for (const channel of Object.values<any>(disk.channels ?? {})) {
+        if (channel?.persona === personaId ||
+            Object.values<any>(channel?.accounts ?? {}).some(account => account?.persona === personaId))
+          throw new ModelConfigError("仍有渠道指定了该人格，请先更换渠道的人格设置", 409);
+      }
+      const file = resolve(dirname(this.file), "..", disk.personas[personaId].file);
+      if (hash(await readFile(file, "utf8")) !== revision) throw conflict();
+      delete disk.personas[personaId];
+      return this.persist(disk, configRevision, "人格配置已删除", beforeCommit);
+    });
+    this.queue = task.catch(() => {});
+    return task;
+  }
   /** Host-only. Pin the reviewed fields before waiting for other config writes. */
   async importPersona(
     input: { name: string; prompt: string; configRevision: string },
@@ -1076,7 +1105,7 @@ export class ModelConfig {
     };
     return this.persist(next, expectedRevision);
   }
-  private async persist(next: any, expectedRevision: string, logMessage = "模型配置已保存") {
+  private async persist(next: any, expectedRevision: string, logMessage = "模型配置已保存", beforeCommit?: () => void) {
     const content = JSON.stringify(next, null, 2) + "\n";
     const temporary = `${this.file}.${randomUUID()}.tmp`;
     try {
@@ -1090,6 +1119,7 @@ export class ModelConfig {
           "保存期间配置已被外部修改，请刷新后重试",
           409,
         );
+      beforeCommit?.();
       await rename(temporary, this.file);
     } finally {
       await unlink(temporary).catch((e: NodeJS.ErrnoException) => {

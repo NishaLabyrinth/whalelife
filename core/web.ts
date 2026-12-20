@@ -662,6 +662,32 @@ export async function startWeb(config: any, services: any, runtime: any) {
       }
       if (req.method === "POST" && req.url === "/api/persona/config")
         return send(200, await savePersona(await body(req)));
+      if (req.method === "POST" && req.url === "/api/persona/delete") {
+        if (req.headers["content-type"]?.split(";")[0].trim().toLowerCase() !== "application/json")
+          return send(415, { error: "请使用 JSON 提交删除确认" });
+        const input = await body(req);
+        const ensureIdle = () => {
+          if (sessions.memoryMaintenance || sessions.blockedSessions.size)
+            throw Object.assign(Error("记忆维护中，请稍后重试"), { status: 409 });
+          if (sessions.locks.size || sessions.channelOperations.size || sessions.diaries.busy())
+            throw Object.assign(Error("会话正在处理消息或整理日记，请结束后再删除人格"), { status: 409 });
+          if (sessions.diaries.waitingForBudget(input?.id))
+            throw Object.assign(Error("该人格仍有日记等待额度恢复，请整理完成后再删除"), { status: 409 });
+        };
+        ensureIdle();
+        const result = await memory.serial(async () => {
+          let release: (() => void) | undefined;
+          try {
+            return await services.modelConfig.deletePersona(input, () => {
+              ensureIdle();
+              release = channels.reservePersonaRemoval(input.id);
+            });
+          } finally {
+            release?.();
+          }
+        });
+        return send(200, result);
+      }
       if (req.method === "POST" && req.url === "/api/persona") {
         const input = await body(req);
         const snapshot = services.modelConfig.snapshot();
