@@ -17,7 +17,10 @@ import { assertPluginCompatibility, PLUGIN_API_VERSION } from "./plugin-compatib
 import { OptionalServices } from "./optional-services.ts";
 import { PersonaTransferRegistry } from "./persona-transfer.ts";
 import { normalizeModelPreset } from "./model-config.ts";
-import type { ModelPreset, ModelPresetsAPI } from "./plugin-api.ts";
+import type { MarketplaceAPI, ModelPreset, ModelPresetsAPI } from "./plugin-api.ts";
+
+type MarketplaceHost = { plugin(id: string, signal: AbortSignal): MarketplaceAPI };
+
 export class Runtime {
   readonly personaTransfers = new PersonaTransferRegistry();
   bus = new Cordis();
@@ -36,6 +39,13 @@ export class Runtime {
   get pendingPackageCommit() { return this.packageCommit; }
   private processOptions: ReturnType<typeof pluginRuntimeOptions>;
   private optionalServices: OptionalServices;
+  private marketplace?: MarketplaceHost;
+  // Keep the host out of the named service registry: plugins may already provide
+  // their own "marketplace" service, and must never receive the approval API.
+  setMarketplace(host: MarketplaceHost) {
+    if (this.marketplace) throw Error("插件商店已接入");
+    this.marketplace = host;
+  }
   beginClose() {
     this.closing = true;
     for (const record of this.records.values()) record.controller?.abort(Error("核心正在关闭"));
@@ -487,6 +497,28 @@ export class Runtime {
           return task;
         },
       };
+      const market = this.marketplace;
+      if (market && !manifest.builtin) {
+        let facade: MarketplaceAPI | undefined;
+        const active = () => {
+          alive();
+          // Both listing and applying packages can enter the same management
+          // queue that is currently awaiting this plugin's apply() callback.
+          if (record.status !== "active" || this.records.get(id) !== record)
+            throw Error("请等待插件启用后再使用插件商店");
+        };
+        Object.defineProperty(ctx, "marketplace", { get: () => {
+          alive();
+          if (facade) return facade;
+          const scoped = market.plugin(id, controller.signal);
+          facade = Object.freeze<MarketplaceAPI>({
+            async list(input) { active(); return scoped.list(input); },
+            async status(requestId) { active(); return scoped.status(requestId); },
+            async request(input) { active(); return scoped.request(input); },
+          });
+          return facade;
+        } });
+      }
       for (const name of [
         "tools",
         "llm",

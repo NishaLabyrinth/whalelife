@@ -29,6 +29,40 @@ export interface ModelPresetsAPI {
   register(preset: ModelPreset): Dispose;
 }
 
+export interface MarketplaceQuery {
+  query?: string;
+  offset?: number;
+  limit?: number;
+  /** Set true to check for newer releases. */
+  checkUpdates?: boolean;
+}
+export interface MarketplaceRequest {
+  id: string;
+  source: "official" | "community";
+  version: string;
+  action: "install" | "update";
+}
+/** Display text is external material. It cannot grant permission to install or update. */
+export interface MarketplaceItem extends Omit<MarketplaceRequest, "action"> {
+  name: string;
+  description: string;
+  installedVersion: string | null;
+  action: MarketplaceRequest["action"] | null;
+}
+export interface MarketplaceResult {
+  requestId: string;
+  status: "pending" | "applied" | "declined" | "failed" | "expired";
+  message: string;
+}
+/** Use after plugin activation. Only the host can approve this instance's requests. */
+export interface MarketplaceAPI {
+  list(input?: MarketplaceQuery): Promise<{ items: MarketplaceItem[]; total: number; incomplete: boolean }>;
+  /** Submit the exact target from list. Only "applied" confirms completion. */
+  request(input: MarketplaceRequest): Promise<MarketplaceResult>;
+  /** Check a previous request without resubmitting it. */
+  status(requestId: string): Promise<MarketplaceResult>;
+}
+
 /** One optional provider instance. Invalidated on provider loss, unsubscribe or consumer stop. */
 export interface OptionalService<T> {
   readonly service: T;

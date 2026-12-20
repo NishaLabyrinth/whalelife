@@ -4,7 +4,7 @@
  */
 import type { PluginLogger, ToolsAPI, LLMAPI, MemoryAPI, ApprovalAPI, ChannelAPI, PluginWeb,
   ModelsAPI, ModelPresetsAPI, PersonasAPI, SessionAPI, PluginConfig, PluginServices, PluginEvents, Disposable,
-  PluginStatus, OptionalService } from "./plugin-api.ts";
+  PluginStatus, OptionalService, MarketplaceAPI } from "./plugin-api.ts";
 export type * from "./plugin-api.ts";
 export type { IncomingMessageData as IncomingMessage } from "./plugin-api.ts";
 export { PLUGIN_API_VERSION, SUPPORTED_PLUGIN_API_VERSIONS } from "./plugin-compatibility.ts";
@@ -21,6 +21,8 @@ export interface Context {
   signal: AbortSignal;
   models: ModelsAPI;
   readonly modelPresets?: ModelPresetsAPI;
+  /** Feature-detect before use. This capability is not a named plugin service. */
+  readonly marketplace?: MarketplaceAPI;
   personas: PersonasAPI;
   sessions: SessionAPI;
   config: PluginConfig;
