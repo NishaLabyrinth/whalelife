@@ -1,13 +1,14 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
+import { once } from "node:events";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { boot } from "../core/index.ts";
 import { temporaryDirectory } from "./temporary-directory.ts";
 
 interface ChildResult { code: number | null; signal: string | null; stderr: string; timedOut: boolean }
-async function childScenario(t: TestContext, body: string) {
+async function childScenario(t: TestContext, body: string, ipc?: "connected" | "drop") {
   const root = await temporaryDirectory("whale-process-lifecycle-");
   let child: ChildProcess | undefined, completed: Promise<ChildResult> | undefined;
   t.after(async () => {
@@ -24,14 +25,21 @@ async function childScenario(t: TestContext, body: string) {
     process.on("exit", code => mark("exit", { code }));
     ${body}
   `);
-  child = spawn(process.execPath, [script], { cwd: root, stdio: ["ignore", "ignore", "pipe"], windowsHide: true });
+  child = spawn(process.execPath, [script], {
+    cwd: root, stdio: ipc ? ["ignore", "ignore", "pipe", "ipc"] : ["ignore", "ignore", "pipe"], windowsHide: true,
+  });
   const running = child;
+  if (ipc === "drop") running.once("message", () => running.disconnect());
   completed = new Promise<ChildResult>((resolve, reject) => {
     let stderr = "", timedOut = false;
     const deadline = setTimeout(() => { timedOut = true; running.kill(); }, 8_000);
     running.stderr!.setEncoding("utf8").on("data", value => { stderr += value; });
-    running.once("error", error => { clearTimeout(deadline); reject(error); });
-    running.once("close", (code, signal) => { clearTimeout(deadline); resolve({ code, signal, stderr, timedOut }); });
+    // On Node 24.19 a parent-initiated disconnect can suppress ChildProcess's
+    // close event. Wait for both the actual exit and all diagnostic output.
+    Promise.all([once(running, "exit"), once(running.stderr!, "end")]).then(
+      ([[code, signal]]) => { clearTimeout(deadline); resolve({ code, signal, stderr, timedOut }); },
+      error => { clearTimeout(deadline); reject(error); },
+    );
   });
   const result = await completed;
   assert.equal(result.timedOut, false, "child must exit without the test watchdog");
@@ -99,6 +107,44 @@ test("normal repeated SIGINT and SIGTERM finish one cleanup and exit successfull
   assert.equal(result.named("close").length, 1);
   assert.equal(result.named("closed").length, 1);
   assert.equal(result.named("log").length, 0);
+});
+
+test("a worker disconnects after cleanup and drains close callbacks before exiting", async t => {
+  const result = await childScenario(t, `
+    const stop = installProcessLifecycle({ logger, close() { mark("close"); } });
+    process.once("disconnect", () => { mark("disconnect"); stop(); setImmediate(() => mark("drained")); });
+    process.once("beforeExit", () => mark("idle"));
+    stop();
+  `, "connected");
+  assert.equal(result.code, 0);
+  assert.deepEqual(result.events.map(event => event.name), ["close", "disconnect", "drained", "idle", "exit"]);
+});
+
+test("parent disconnect still waits for in-flight cleanup and reports its failure", async t => {
+  const result = await childScenario(t, `
+    const stop = installProcessLifecycle({ logger, async close() {
+      await new Promise(resolve => setTimeout(resolve, 20));
+      mark("closed");
+      throw Error("cleanup failed");
+    } });
+    process.once("disconnect", stop);
+    process.send("ready");
+  `, "drop");
+  assert.equal(result.code, 1);
+  assert.equal(result.named("closed").length, 1);
+  assert.match(result.stderr, /关闭失败/);
+});
+
+test("a leaked handle cannot hold a disconnected worker or erase its failure status", async t => {
+  const result = await childScenario(t, `
+    setInterval(() => {}, 1000);
+    process.once("disconnect", () => { mark("disconnect"); process.exitCode = 7; });
+    const stop = installProcessLifecycle({ logger, close() { mark("close"); } });
+    stop();
+  `, "connected");
+  assert.equal(result.code, 7);
+  assert.equal(result.named("disconnect").length, 1);
+  assert.ok(result.named("exit")[0].at - result.named("close")[0].at < 2000);
 });
 
 test("a real exception during signal shutdown upgrades the eventual exit status", async t => {

@@ -8,8 +8,8 @@
 
 | 插件 | 版本 | 程序文件数 | 此版验证的必需插件 |
 | --- | --- | ---: | --- |
-| QQ | 0.31.0 | Windows x64 为 2925，Linux x64 和 ARM64 各 823 | — |
-| QQ 空间 | 0.5.2 | 136 | QQ 0.22.0、0.23.0、0.24.0、0.25.0、0.26.0、0.26.1、0.27.0、0.27.1、0.28.0、0.29.0、0.30.0、0.31.0（最低 0.22.0） |
+| QQ | 0.32.0 | Windows x64 为 2926，Linux x64 和 ARM64 各 824 | — |
+| QQ 空间 | 0.5.2 | 136 | QQ 0.22.0、0.23.0、0.24.0、0.25.0、0.26.0、0.26.1、0.27.0、0.27.1、0.28.0、0.29.0、0.30.0、0.31.0、0.32.0（最低 0.22.0） |
 | 自主性 | 0.6.3 | 16 | — |
 | 图库 | 0.1.4 | 382 | — |
 | 网上冲浪 | 0.1.2 | 1239 | — |
@@ -91,7 +91,7 @@ Linux 外接模式需要用户自行提供 OneBot v11 正向 WebSocket 服务，
 
 ### QQ 桌面组件
 
-QQ 0.22.0、0.23.0、0.24.0、0.25.0、0.26.0、0.26.1、0.27.0、0.27.1、0.28.0、0.29.0、0.30.0 和 0.31.0 桌面版使用相同的 NapCat 4.18.41 Shell、Framework 和 Frida 17.24.0 原生绑定。维护者可以使用插件作者 v0.19.3 Release 已提供的同版本原包，两项资产的 GitHub 摘要与当前 `engine.lock.json`、`desktop-engine.lock.json` 一致。第三方使用和再分发条件见插件的 `THIRD_PARTY_NOTICES.md` 与 NapCat 原许可证。[Shell 原包](https://github.com/iinukami/whalelife-plugin-qq/releases/download/v0.19.3/NapCat.Shell.Windows.Node.zip) · [Framework 原包](https://github.com/iinukami/whalelife-plugin-qq/releases/download/v0.19.3/NapCat.Framework.zip)
+QQ 0.22.0、0.23.0、0.24.0、0.25.0、0.26.0、0.26.1、0.27.0、0.27.1、0.28.0、0.29.0、0.30.0、0.31.0 和 0.32.0 桌面版使用相同的 NapCat 4.18.41 Shell、Framework 和 Frida 17.24.0 原生绑定。维护者可以使用插件作者 v0.19.3 Release 已提供的同版本原包，两项资产的 GitHub 摘要与当前 `engine.lock.json`、`desktop-engine.lock.json` 一致。第三方使用和再分发条件见插件的 `THIRD_PARTY_NOTICES.md` 与 NapCat 原许可证。[Shell 原包](https://github.com/iinukami/whalelife-plugin-qq/releases/download/v0.19.3/NapCat.Shell.Windows.Node.zip) · [Framework 原包](https://github.com/iinukami/whalelife-plugin-qq/releases/download/v0.19.3/NapCat.Framework.zip)
 
 0.23.0 保留了本次桌面构建中的文件换行。QQ 主程序和随包的图库入口均已从对应提交独立编译并逐字节比对。需要相同缓存字节时可直接使用本版商店附件。[QQ v0.23.0](https://github.com/iinukami/whalelife-plugin-qq/releases/tag/v0.23.0)
 
@@ -213,3 +213,5 @@ B 站 0.2.11 由提交 `aa8b2a5a95ebb45689b1ad2d18dfef0693a60b8f` 构建。安�
 在 Windows x64 隔离实例验证网上冲浪 0.1.1 和 B 站 0.2.10 原地更新、两种更新顺序、空缓存安装及配置和数据保留。B 站 0.2.11 可沿用网上冲浪 0.1.1，配合 0.1.2 才会使用新增的可选地址检查。两种 Linux 架构均验证了商店安装、加载、页面访问和重启识别。代理网络用模拟响应验证，未接入真实平台账号。
 
 [视听理解 0.6.0](https://github.com/iinukami/whalelife-plugin-vision/releases/tag/v0.6.0)（[源码](https://github.com/iinukami/whalelife-plugin-vision/tree/a3ca1889f0db60e811b8e0eec74916efc5a585fc)）与 [QQ 0.31.0](https://github.com/iinukami/whalelife-plugin-qq/releases/tag/v0.31.0)（[源码](https://github.com/iinukami/whalelife-plugin-qq/tree/c68d72d5e58654eccdf889bb2d46a5d39372742e)）沿用各自原有的宿主要求和平台范围。Windows x64 的隔离联测使用合成视频、FFmpeg 和模拟的 QQ 与模型服务，覆盖智能选帧、均匀采样与图片数量受限时的拼图及时间标记。QQ 继续支持独立使用，Linux 两个架构的发行包仍为外接 OneBot v11 模式。
+
+[QQ 0.32.0](https://github.com/iinukami/whalelife-plugin-qq/releases/tag/v0.32.0)（[源码](https://github.com/iinukami/whalelife-plugin-qq/tree/381551a55b02d2c5330070a01d492ec10fa22d9b)）提供向白名单好友和已授权的群发送文件的[插件接口](https://github.com/iinukami/whalelife-plugin-qq/blob/381551a55b02d2c5330070a01d492ec10fa22d9b/FILE-SENDING.md)，各平台均随包附上接入说明。最低实测宿主保持 0.1.3。Windows x64 使用完整桌面包，Linux x64 和 ARM64 需外接 OneBot v11。群文件发送需要群聊插件授权和协议端支持。

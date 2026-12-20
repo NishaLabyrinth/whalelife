@@ -27,8 +27,9 @@ const launcherFiles = ["host-supervisor.ts", "host-child.ts", "host-launcher-bri
 const previousLaunchers = [
   "3f75eb515e5ee4e08014e22d8182e3c241e1ef8d171ee3cc9c2d757e0391f876",
   "28c69e5d30a51a6ba32015b6ece18d3597226ac0b973e9d2a5f0ab7b545a6ac7",
+  "a1d62d4217139236a6fbaedcd523740f8fa512062ee27d804ab663142618fafe",
 ];
-export const launcherBundleDigest = "a1d62d4217139236a6fbaedcd523740f8fa512062ee27d804ab663142618fafe";
+export const launcherBundleDigest = "40b3f33a7bc4131f9b7a7aed73f6c8d3119c0020dfdd96b06fbd99d5b4920917";
 const supervisor = "host-supervisor.ts", child = "host-child.ts";
 const backupModule = "host-update-backup.ts";
 const backupRevisions = new Set([
@@ -39,7 +40,7 @@ const backupRevisions = new Set([
 const entryHeader = "/*! Copyright (c) 2026 iinukami and contributors. SPDX-License-Identifier: AGPL-3.0-only. See LICENSE-ADDITIONAL. */\n";
 const publishedPath = (bundle: string) => ".whalelife-updates/launchers/" + bundle;
 const sourceDir = dirname(fileURLToPath(import.meta.url));
-const hash = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
+const hash = (bytes: Buffer | string) => createHash("sha256").update(bytes).digest("hex");
 const matchesStock = (name: string, bytes: Buffer) => {
   if (hash(bytes) === stock[name]) return true;
   const text = bytes.toString("utf8");
@@ -53,17 +54,22 @@ async function ordinaryFile(path: string) {
   return readFile(path);
 }
 
-export async function readLauncherBundle(directory: string) {
+async function inspectLauncher(directory: string, installedRoot?: string) {
   const files = new Map<string, Buffer>();
   const fingerprint = createHash("sha256");
   for (const name of launcherFiles) {
-    const bytes = await ordinaryFile(join(directory, name));
+    let bytes: Buffer = await ordinaryFile(join(directory, name));
+    if (installedRoot && name === backupModule) bytes = await originalBackup(installedRoot, bytes);
     // Git may check out CRLF. Install the exact same canonical bytes as the official archive.
     const canonical = Buffer.from(bytes.toString("utf8").replaceAll("\r\n", "\n"));
     fingerprint.update(name + "\0" + hash(canonical) + "\n");
     files.set(name, canonical);
   }
-  const actual = fingerprint.digest("hex");
+  return { files, actual: fingerprint.digest("hex") };
+}
+
+export async function readLauncherBundle(directory: string) {
+  const { files, actual } = await inspectLauncher(directory);
   if (actual !== launcherBundleDigest) throw Error("发行包的启动器内容与已验证清单不符，实际 SHA-256 为 " + actual);
   return files;
 }
@@ -110,6 +116,10 @@ function launcherEntries(bundle: string) {
 
 function coldEntry(original: Buffer, bundle = launcherBundleDigest) {
   if (!matchesStock("index.ts", original)) throw Error("原启动入口与正式 v0.1.1 不一致。");
+  return redirectManager(original, bundle);
+}
+
+function redirectManager(original: Buffer, bundle: string) {
   const source = original.toString("utf8"), from = 'await import("./host-supervisor.ts")';
   if (source.split(from).length !== 2) throw Error("无法识别原启动入口。");
   return Buffer.from(source.replace(from, 'await import("../' + publishedPath(bundle) + '/' + supervisor + '")'));
@@ -122,6 +132,57 @@ function knownBackup(bytes: Buffer) {
   if (backupRevisions.has(hash(bytes))) return true;
   const text = bytes.toString("utf8");
   return !/(?<!\r)\n/.test(text) && backupRevisions.has(hash(Buffer.from(text.replaceAll("\r\n", "\n"))));
+}
+
+// The original manager pins its own entry and worker for every subsequent update.
+// Redirect only the next cold start, after checking the installed pair and saving
+// the exact entry. The live manager can still supervise a second update.
+const slottedEntries = new Set([
+  "507f6748508d6c433c75b573c8ad8d942fd539ab8d8fc1e7dbc1048f96160f0c", // v0.1.2–9
+  "ce1cba9d1b7ecc8e156c327c04a6eb3578d47a8a92954d5ac4d3232705e3633b", // v0.1.10–14
+  "bdd97d26c4a27b9576c9be98c7adc924e46be7d780cbca3ba37fde37321829ba", // v0.1.15–24
+  "de522371b19efc93d45d17cf7638cd658ea753645a67dd1f90c3ea24acd795af", // v0.1.25
+  "32b25e6e117b1ff82a6589f3594931dbca665d36207597ebca7c8d7fcff853e4", // v0.1.26–27
+]);
+
+// Previous upgrades could already have forwarded just the backup helper.
+async function originalBackup(root: string, bytes: Buffer) {
+  for (const id of [...previousLaunchers].reverse()) {
+    const bundle = "rollback-" + id;
+    if (!bytes.equals(backupEntry(bundle))) continue;
+    const dir = await directoryAt(root, publishedPath(bundle));
+    if (!dir) return bytes;
+    const helper = await ordinaryFile(join(dir, backupModule));
+    if (!knownBackup(helper) && hash(helper) !== "75863f5f0179ef3839936bcc47274433bb63877e96d67ba5ab1b269e543a5358") return bytes;
+    bytes = await ordinaryFile(join(dir, backupModule + ".original"));
+  }
+  return bytes;
+}
+
+export async function migrateSlottedLauncher(root: string, core: string) {
+  const path = join(core, "index.ts"), before = await ordinaryFile(path);
+  let original = before;
+  for (const id of [launcherBundleDigest, ...previousLaunchers]) {
+    if (!before.includes('await import("../' + publishedPath(id) + '/' + supervisor + '")')) continue;
+    const dir = await directoryAt(root, publishedPath(id));
+    if (!dir) return false;
+    original = await ordinaryFile(join(dir, "index.ts.original"));
+    if (!redirectManager(original, id).equals(before)) return false;
+    break;
+  }
+  if (!slottedEntries.has(hash(original.toString("utf8").replaceAll("\r\n", "\n")))) return false;
+  const { actual } = await inspectLauncher(core, root);
+  if (actual === launcherBundleDigest) return true;
+  if (!previousLaunchers.includes(actual)) return false;
+  const files = await readLauncherBundle(sourceDir);
+  files.set("index.ts.original", original);
+  await publishBundle(root, files);
+  const after = redirectManager(original, launcherBundleDigest);
+  if (!before.equals(after)) {
+    await replaceEntry(path, before, after);
+    await syncDirectory(core);
+  }
+  return true;
 }
 
 // Bare slotted managers import this small helper from the installation root. It starts
@@ -178,8 +239,8 @@ export async function migrateStockLauncher(root: string) {
   if (record.version !== state.pending || !/^[a-f0-9]{64}$/.test(record.digest)) throw Error("发行包校验记录不匹配");
   const core = (await directoryAt(root, "core"))!;
   const entries = launcherEntries(launcherBundleDigest);
-  if (state.backupSlot && worker === rootWorker) {
-    await migrateSlottedBackup(root, core);
+  if (state.backupSlot && pkg.version !== "0.1.1") {
+    if (!await migrateSlottedLauncher(root, core) && worker === rootWorker) await migrateSlottedBackup(root, core);
     return;
   }
   if (pkg.version !== "0.1.1") return;

@@ -7,10 +7,10 @@ window.WHALELIFE_CATALOG = {
   "official": [
     {
       "id": "qq",
-      "version": "0.31.0",
+      "version": "0.32.0",
       "name": "QQ",
       "author": "iinukami 和贡献者",
-      "description": "与白名单好友收发 QQ 私聊，视频识别跟随「视听理解」的采样设置。Windows x64 支持桌面接入，Linux x64 和 ARM64 需自备 OneBot v11 正向 WebSocket 服务。",
+      "description": "与白名单好友收发 QQ 私聊，支持视听理解的视频采样，并为插件提供私聊和授权群聊的文件发送接口。Windows x64 支持桌面接入，Linux x64 和 ARM64 需自备 OneBot v11 正向 WebSocket 服务。",
       "repository": "https://github.com/iinukami/whalelife-plugin-qq",
       "installation": "https://github.com/iinukami/whalelife-plugin-qq/blob/main/README.md",
       "feedback": "https://github.com/iinukami/whalelife-plugin-qq/issues",
@@ -727,17 +727,47 @@ window.WHALELIFE_CATALOG = {
     },
     {
       "id": "discord",
-      "version": "0.7.4",
+      "version": "1.0.1",
       "name": "Discord 文字聊天",
       "author": "Tawake1",
-      "description": "在 Discord 私信、频道和讨论串中聊天，支持引用回复、绑定网页会话、暂停频道和可选识图，也支持私信语音和指定频道的语音通话。",
+      "description": "在 Discord 私信、频道和讨论串中聊天，支持引用回复、绑定网页会话、暂停频道和可选识图。随包语音组件适用于 Windows x64 和 Linux x64（glibc）。",
       "repository": "https://github.com/Tawake1/whalelife-plugin-discord",
-      "installation": "https://github.com/Tawake1/whalelife-plugin-discord/blob/2c7c749725fba5fa4ac7950f22a7b9eef13a1981/README.md#安装",
+      "installation": "https://github.com/Tawake1/whalelife-plugin-discord/blob/eb039a119f80057ddaa2f62d54e2c10e3f9a4522/README.md#安装",
       "feedback": "https://github.com/Tawake1/whalelife-plugin-discord/issues",
       "dependencies": [],
       "collected": "2026-11-23",
       "stars": 0,
       "verifiedReleases": [
+        {
+          "version": "1.0.1",
+          "hostRange": "0.1.1",
+          "platform": "win32",
+          "arch": "x64",
+          "dependencies": {},
+          "assetUrl": "https://github.com/Tawake1/whalelife-plugin-discord/releases/download/v1.0.1/discord-1.0.1.wlpkg.gz",
+          "sizeBytes": 6010352,
+          "sha256": "94c539698782331be63e0df7275286b429e1ced470c5c85ded42aace19314f3b"
+        },
+        {
+          "version": "1.0.1",
+          "hostRange": "0.1.19",
+          "platform": "linux",
+          "arch": "x64",
+          "dependencies": {},
+          "assetUrl": "https://github.com/Tawake1/whalelife-plugin-discord/releases/download/v1.0.1/discord-1.0.1.wlpkg.gz",
+          "sizeBytes": 6010352,
+          "sha256": "94c539698782331be63e0df7275286b429e1ced470c5c85ded42aace19314f3b"
+        },
+        {
+          "version": "1.0.1",
+          "hostRange": "0.1.19",
+          "platform": "linux",
+          "arch": "arm64",
+          "dependencies": {},
+          "assetUrl": "https://github.com/Tawake1/whalelife-plugin-discord/releases/download/v1.0.1/discord-1.0.1.wlpkg.gz",
+          "sizeBytes": 6010352,
+          "sha256": "94c539698782331be63e0df7275286b429e1ced470c5c85ded42aace19314f3b"
+        },
         {
           "version": "0.7.4",
           "hostRange": "0.1.1",

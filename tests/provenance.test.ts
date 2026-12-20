@@ -83,7 +83,11 @@ test("plugin actions, tool observations and explicit experiences preserve declar
   const recalled = await app.tools.call("recall_memory", { query: "轨道视频" }, { id: "one", permission: "full" });
   assert.ok(recalled.result.every((x: any) => x.origin.plugin === "orbit-video"));
   await app.sessions.chat("one", "轨道视频里的星光是什么", () => {});
-  assert.match(requests.at(-1).messages[0].content, /orbit-video.*轨道视频/);
+  const messages = requests.at(-1).messages;
+  assert.doesNotMatch(messages[0].content, /orbit-video|轨道视频/);
+  assert.equal(messages.at(-2).role, "user");
+  assert.match(messages.at(-2).content, /orbit-video.*轨道视频.*读取字幕/);
+  assert.deepEqual(messages.at(-1), { role: "user", content: "轨道视频里的星光是什么" });
   const isolated = await app.memoryEngine.search("isolated", "轨道视频", { manual: true });
   assert.equal(isolated.items.length, 0);
 });

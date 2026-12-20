@@ -132,8 +132,13 @@ test("persona changes isolate history and summaries while retaining the saved tr
       () => {},
       (value) => contexts.push(value),
     );
+  const assertFresh = (messages: any[], text: string) => {
+    assert.deepEqual(messages.map(m => m.role), ["system", "user", "user"]);
+    assert.match(messages[1].content, /【主干时间】.*上次交流未知/);
+    assert.equal(messages[2].content, text);
+  };
   await talk("首次 A");
-  assert.equal(requests[0].length, 2);
+  assertFresh(requests[0], "首次 A");
   assert.ok(!JSON.stringify(requests[0]).includes("旧人格"));
   assert.equal(requests[0][0].content.split("重复的共享事实").length - 1, 1);
   assert.match(
@@ -143,9 +148,11 @@ test("persona changes isolate history and summaries while retaining the saved tr
   assert.equal(contexts[0].contextReset, true);
   await talk("继续 A");
   assert.deepEqual(
-    requests[1].slice(1).map((x: any) => x.content),
-    ['【历史来源 {"channel":"web"}；消息时间 2026-10-30 08:00 UTC+8】\n首次 A', "回复 1", "继续 A"],
+    requests[1].slice(1, -2).map((x: any) => x.content),
+    ['【历史来源 {"channel":"web"}；消息时间 2026-10-30 08:00 UTC+8】\n首次 A', "回复 1"],
   );
+  assert.match(requests[1].at(-2).content, /【主干时间】.*上次交流不足1分钟/);
+  assert.deepEqual(requests[1].at(-1), { role: "user", content: "继续 A" });
   assert.equal(contexts[1].contextReset, false);
   const a = await persona(root, config, "a");
   const summaryId =
@@ -157,17 +164,17 @@ test("persona changes isolate history and summaries while retaining the saved tr
   await memory.writeSummary(summaryId, "ALPHA 的过期摘要");
   config.channels.web.persona = "b";
   await talk("首次 B");
-  assert.equal(requests[2].length, 2);
+  assertFresh(requests[2], "首次 B");
   assert.ok(!JSON.stringify(requests[2]).includes("ALPHA"));
   assert.equal(contexts[2].personaId, "b");
   config.channels.web.persona = "a";
   await talk("切回 A");
   await talk("继续切回后的 A");
-  assert.equal(requests[3].length, 2);
+  assertFresh(requests[3], "切回 A");
   assert.ok(!JSON.stringify(requests[4]).includes("过期摘要"));
   await writeFile(join(root, "a.md"), "我叫 GAMMA");
   await talk("编辑后 A");
-  assert.equal(requests[5].length, 2);
+  assertFresh(requests[5], "编辑后 A");
   assert.match(requests[5][0].content, /我叫 GAMMA/);
   assert.ok(!JSON.stringify(requests[5]).includes("ALPHA"));
   const rows = await memory.readSession("same");

@@ -94,7 +94,16 @@ test("300 fresh messages are not cut to 30 or classified long-term when budget p
   await f.seed(300);
   await f.sessions.chat("one", "继续", () => {});
   assert.equal(f.requests.length, 1);
-  assert.equal(f.requests[0].messages.length, 302);
+  const { messages } = f.requests[0];
+  assert.equal(messages[0].role, "system");
+  const history = messages.slice(1, -2);
+  assert.equal(history.length, 300);
+  for (const [i, row] of history.entries()) {
+    assert.equal(row.role, i % 2 ? "assistant" : "user");
+    assert.ok(row.content.endsWith(`旅行记录${i}：` + "内容".repeat(8)));
+  }
+  assert.match(messages.at(-2).content, /【主干时间】/);
+  assert.deepEqual(messages.at(-1), { role: "user", content: "继续" });
   assert.equal((await f.sessions.contextStatus("one")).memory_window.long_term_messages, 0);
 });
 

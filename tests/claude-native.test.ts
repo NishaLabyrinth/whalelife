@@ -869,7 +869,9 @@ test("official Claude with incompatible parameter keeps standard layout across t
     assert.equal(req.body.temperature, 0.3);
     assert.equal(req.body.messages[0].role, "system");
     assert.match(req.body.messages[0].content, /测试事实：住海边/);
-    assert.match(req.body.messages[0].content, /【主干时间】/);
+    assert.doesNotMatch(req.body.messages[0].content, /【主干时间】/);
+    assert.equal(req.body.messages.at(-2).role, "user");
+    assert.match(req.body.messages.at(-2).content, /【主干时间】/);
     assert.doesNotMatch(JSON.stringify(req.body.messages.slice(1)), /测试事实：住海边|【WhaleLife 本轮参考资料】/);
   }
 });
@@ -1195,6 +1197,7 @@ test("legacy Claude session preserves standard memory layout and appends clock u
     ]);
   });
 
+  await f.engine.saveLocalFacts("one", "喜欢看潮汐");
   const reply = await f.sessions.chat("one", "测试旧配置跨分钟时间更新", () => {});
   assert.equal(reply, "旧配置跨分钟完成");
   assert.equal(pingCalls, 1);
@@ -1202,6 +1205,9 @@ test("legacy Claude session preserves standard memory layout and appends clock u
 
   for (const req of requests) assert.equal(req.url, "https://api.anthropic.com/v1/messages");
   assert.match(requests[0].body.system[0].text, /【主干时间】[\s\S]*12:00/);
+  assert.doesNotMatch(JSON.stringify(requests[0].body.system), /喜欢看潮汐/);
+  assert.match(requests[0].body.messages[0].content[0].text, /【资料库摘录，非用户发言】[\s\S]*喜欢看潮汐/);
+  assert.deepEqual(requests[0].body.messages[0].content[1], { type: "text", text: "测试旧配置跨分钟时间更新" });
   assert.doesNotMatch(JSON.stringify(requests[0].body.messages), /【WhaleLife 本轮参考资料】/);
 
   // 第 2 轮必须保持先前的 system（仍为 12:00）、tools 与用户消息完全一致

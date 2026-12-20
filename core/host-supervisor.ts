@@ -103,28 +103,73 @@ export async function readHostUpdateState(root: string): Promise<HostUpdateState
     return parseState(record.state);
   } finally { db.close(); }
 }
+// Windows readers can temporarily deny delete sharing. Only retry the atomic
+// replacement, keeping the same synced file and SQLite transaction throughout.
+async function replaceMirror(tmp: string, path: string) {
+  const waits = [20, 40, 80, 160, 320, 640];
+  for (let i = 0; ; i++) {
+    try { await rename(tmp, path); return; }
+    catch (error: any) {
+      if (process.platform !== "win32" || !["EPERM", "EBUSY", "EACCES"].includes(error.code)) throw error;
+      if (i === waits.length)
+        return Error("无法替换本体更新记录 state.json（" + error.code + "，已尝试 " + (i + 1) + " 次），请检查文件占用和写入权限。", { cause: error });
+      await delay(waits[i]);
+    }
+  }
+}
+
+// A pending mirror may be left behind only when it is exactly the previous
+// database-backed transaction. Never authorize a new selection on this path.
+async function samePendingMirror(path: string, previous: string, state: HostUpdateState) {
+  const prior = parseState(previous);
+  if (!prior.pending || prior.pending !== state.lastResult?.version || prior.active !== state.active) return false;
+  const stat = await lstat(path);
+  return stat.isFile() && !stat.isSymbolicLink() && stat.nlink === 1 && stat.size <= 64 * 1024 &&
+    await readFile(path, "utf8") === JSON.stringify({ ...prior, windowsJournal: true });
+}
+
 async function save(root: string, state: HostUpdateState) {
   const dir = (await directoryAt(root, base, true))!;
   const tmp = join(dir, "state-" + randomUUID() + ".tmp");
   const db = await windowsJournal(dir, true);
+  let ownsTemp = false;
   try {
+    let previous: string | undefined;
     if (db) {
       db.exec("BEGIN IMMEDIATE");
+      if (!state.pending && (state.lastResult?.status === "failed" || state.lastResult?.status === "rolled-back")) {
+        const raw = db.prepare("SELECT state FROM host_state WHERE id=1").get()?.state;
+        if (typeof raw === "string") previous = raw;
+      }
       if (db.prepare("UPDATE host_state SET state=? WHERE id=1").run(JSON.stringify(state)).changes !== 1)
         throw Error("本体更新事务记录缺失");
     }
     const out = await open(tmp, "wx", 0o600);
+    ownsTemp = true;
     try { await out.writeFile(JSON.stringify(db ? { ...state, windowsJournal: true } : state)); await out.sync(); }
     finally { await out.close(); }
-    await rename(tmp, join(dir, "state.json"));
-    if (db) db.exec("COMMIT");
-    else {
+    const path = join(dir, "state.json");
+    const blocked = await replaceMirror(tmp, path);
+    if (blocked) {
+      if (!db || !previous || !await samePendingMirror(path, previous, state)) throw blocked;
+      // Rollback has already restored the old data. Persist that decision before
+      // re-opening traffic so a restart cannot replay a stale backup over new work.
+      const outcome = state.lastResult!;
+      if (!outcome.message.includes(blocked.message)) outcome.message += " " + blocked.message;
+      outcome.message += " 恢复结果已保存到 state.sqlite。";
+      if (db.prepare("UPDATE host_state SET state=? WHERE id=1").run(JSON.stringify(state)).changes !== 1)
+        throw Error("本体更新事务记录缺失");
+    } else ownsTemp = false;
+    if (db) {
+      db.exec("COMMIT");
+      if (blocked) writeLogOutput(state.lastResult!.message, "stderr");
+    } else {
       const folder = await open(dir, "r");
       try { await folder.sync(); } finally { await folder.close(); }
     }
   } finally {
     db?.close(); // Also rolls back an incomplete transaction if the JSON mirror failed.
-    await unlink(tmp).catch((e) => { if (e.code !== "ENOENT") throw e; });
+    if (ownsTemp) await unlink(tmp).catch((e) => { if (e.code !== "ENOENT") throw e; });
   }
 }
 
@@ -159,6 +204,9 @@ export async function holdHostLock(root: string, role: "manager" | "worker" | "t
     const server = createServer(socket => socket.destroy());
     try {
       await new Promise<void>((done, reject) => { server.once("error", reject); server.listen(endpoint, done); });
+      // IPC and the shutdown deadline keep the worker alive. Retain exclusive
+      // ownership until exit without preventing the event loop from draining.
+      if (role === "worker") server.unref();
       return () => new Promise<void>(done => server.close(() => done()));
     } catch (error: any) {
       if (error.code !== "EADDRINUSE") throw error;
