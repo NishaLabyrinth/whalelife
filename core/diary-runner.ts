@@ -25,7 +25,7 @@ const today = () => new Date().toISOString().slice(0, 10);
 /** One bounded source range per session. No chat queue lock is held during generation. */
 export class DiaryRunner {
   private active = new Map<string, { controller: AbortController; done: Promise<void>; budgetChanged?: boolean }>();
-  private timers = new Map<string, ReturnType<typeof setTimeout>>();
+  private timers = new Map<string, { timer: ReturnType<typeof setTimeout>; persona: string }>();
   private closed = false;
   private services: any;
   private measure: (id: string, job: DiaryJob, signal: AbortSignal) => Promise<Snapshot>;
@@ -36,9 +36,13 @@ export class DiaryRunner {
     this.unavailable = unavailable;
   }
   busy(id?: string) { return id === undefined ? this.active.size > 0 : this.active.has(id); }
+  waitingForBudget(persona: string) {
+    for (const job of this.timers.values()) if (job.persona === persona) return true;
+    return false;
+  }
   wait(id: string) { return this.active.get(id)?.done ?? Promise.resolve(); }
   private unschedule(id: string) {
-    clearTimeout(this.timers.get(id));
+    clearTimeout(this.timers.get(id)?.timer);
     this.timers.delete(id);
   }
   async cancel(id: string) {
@@ -76,15 +80,16 @@ export class DiaryRunner {
       });
     this.active.set(id, { controller, done });
   }
-  private schedule(id: string) {
+  private schedule(id: string, persona: string) {
     if (this.closed) return;
     this.unschedule(id);
     const next = new Date();
     next.setUTCHours(24, 0, 1, 0);
-    this.timers.set(id, setTimeout(() => {
+    const timer = setTimeout(() => {
       this.timers.delete(id);
       this.start(id);
-    }, Math.max(1000, next.getTime() - Date.now())).unref());
+    }, Math.max(1000, next.getTime() - Date.now())).unref();
+    this.timers.set(id, { timer, persona });
   }
 
   private async run(id: string, signal: AbortSignal, trigger?: DiaryJob, budgetChanged = false) {
@@ -100,13 +105,13 @@ export class DiaryRunner {
       return;
     }
     if (!budgetChanged && job.phase === "budget" && job.waitDay === today()) {
-      this.schedule(id);
+      this.schedule(id, job.persona);
       return;
     }
     if (existing !== pending) await engine.saveDiaryJob(id, job);
     const waitForBudget = async (current: DiaryJob) => {
       await engine.saveDiaryJob(id, { ...current, phase: "budget", waitDay: today() });
-      this.schedule(id);
+      this.schedule(id, current.persona);
     };
     try {
       for (;;) {

@@ -1163,6 +1163,46 @@ input.pref-toggle[type="checkbox"] {
 }
 .store-launch .icon { width: 21px; height: 21px; }
 .plugin-heading-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px; }
+[data-marketplace-toggle][aria-expanded="true"] { color: var(--accent); background: var(--accent-soft); }
+[data-marketplace-count]:empty { display: none; }
+[data-marketplace-count] {
+  padding: 1px 6px;
+  border-radius: 6px;
+  color: white;
+  background: var(--accent);
+  font-size: 11px;
+}
+#marketplace-panel {
+  margin-bottom: 18px;
+  padding: 14px 20px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.marketplace-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px 20px;
+  flex-wrap: wrap;
+}
+.marketplace-row > div:first-child { min-width: 0; flex: 1 1 250px; }
+.marketplace-row small { display: block; margin-top: 2px; color: #687083; }
+.marketplace-row label { flex: 1 1 210px; min-width: 0; font-size: 12px; }
+.marketplace-row select { display: block; margin-top: 4px; padding: 7px 10px; width: 100%; max-width: 400px; }
+#marketplace-panel .marketplace-row + p { margin-top: 6px; }
+#marketplace-panel .marketplace-row:not(:first-child),
+#marketplace-panel details { border-top: 1px solid var(--line); margin-top: 12px; padding-top: 12px; }
+#marketplace-panel summary { color: var(--accent); cursor: pointer; }
+.marketplace-dialog { display: grid; gap: 14px; font-size: 13px; overflow-wrap: anywhere; }
+.marketplace-dialog .form-field { min-width: 0; margin-bottom: 0; }
+.marketplace-dialog ol { margin: 0; padding: 12px 12px 12px 32px; border-radius: 8px; background: var(--bg); }
+.marketplace-dialog li + li { margin-top: 6px; }
+.marketplace-dialog p:last-child { color: #656c7b; font-size: 12px; }
+@media (max-width: 760px) {
+  .plugin-heading-actions { justify-content: flex-start; }
+  #marketplace-panel { padding: 12px 14px; }
+  .marketplace-row label { flex-basis: 100%; }
+}
 .plugin-check-status { font-size: 13px; color: var(--muted); margin: 0 0 12px; }
 .plugin-check-status:empty { display: none; }
 #plugin-store > .plugin-check-status { margin: 8px var(--store-gutter) 0; }

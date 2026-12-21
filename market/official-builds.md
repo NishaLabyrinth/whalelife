@@ -10,7 +10,7 @@
 | --- | --- | ---: | --- |
 | QQ | 0.32.0 | Windows x64 为 2926，Linux x64 和 ARM64 各 824 | — |
 | QQ 空间 | 0.5.2 | 136 | QQ 0.22.0、0.23.0、0.24.0、0.25.0、0.26.0、0.26.1、0.27.0、0.27.1、0.28.0、0.29.0、0.30.0、0.31.0、0.32.0（最低 0.22.0） |
-| 自主性 | 0.6.3 | 16 | — |
+| 自主性 | 0.7.0 | 17 | — |
 | 图库 | 0.1.4 | 382 | — |
 | 网上冲浪 | 0.1.2 | 1239 | — |
 | B 站 | 0.2.11 | 339 | 网上冲浪 0.1.1、0.1.2（最低 0.1.1） |
@@ -215,3 +215,5 @@ B 站 0.2.11 由提交 `aa8b2a5a95ebb45689b1ad2d18dfef0693a60b8f` 构建。安�
 [视听理解 0.6.0](https://github.com/iinukami/whalelife-plugin-vision/releases/tag/v0.6.0)（[源码](https://github.com/iinukami/whalelife-plugin-vision/tree/a3ca1889f0db60e811b8e0eec74916efc5a585fc)）与 [QQ 0.31.0](https://github.com/iinukami/whalelife-plugin-qq/releases/tag/v0.31.0)（[源码](https://github.com/iinukami/whalelife-plugin-qq/tree/c68d72d5e58654eccdf889bb2d46a5d39372742e)）沿用各自原有的宿主要求和平台范围。Windows x64 的隔离联测使用合成视频、FFmpeg 和模拟的 QQ 与模型服务，覆盖智能选帧、均匀采样与图片数量受限时的拼图及时间标记。QQ 继续支持独立使用，Linux 两个架构的发行包仍为外接 OneBot v11 模式。
 
 [QQ 0.32.0](https://github.com/iinukami/whalelife-plugin-qq/releases/tag/v0.32.0)（[源码](https://github.com/iinukami/whalelife-plugin-qq/tree/381551a55b02d2c5330070a01d492ec10fa22d9b)）提供向白名单好友和已授权的群发送文件的[插件接口](https://github.com/iinukami/whalelife-plugin-qq/blob/381551a55b02d2c5330070a01d492ec10fa22d9b/FILE-SENDING.md)，各平台均随包附上接入说明。最低实测宿主保持 0.1.3。Windows x64 使用完整桌面包，Linux x64 和 ARM64 需外接 OneBot v11。群文件发送需要群聊插件授权和协议端支持。
+
+[自主性 0.7.0](https://github.com/iinukami/whalelife-plugin-autonomy/releases/tag/v0.7.0)（[源码](https://github.com/iinukami/whalelife-plugin-autonomy/tree/1d40a344c731168de9efab9f00961ba0b4ba5ee3)）继续使用纯 JavaScript 包。Windows x64、Linux x64 和 Linux ARM64 共用同一附件和文件清单，文件名沿用 win32-x64。最低实测宿主分别为 0.1.0、0.1.19 和 0.1.19。宿主提供商店接口时，自主判断可按需浏览并分别申请安装或更新，默认每次确认。旧宿主可继续使用已有功能。

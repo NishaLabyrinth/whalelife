@@ -4,7 +4,7 @@
  */
 import { api, escapeHTML as e } from "./api.js";
 import { icon } from "./icons.js";
-import { bindPersonaTransfer, markPersonaEdit } from "./persona-transfer.js";
+import { bindPersonaTransfer, checkPersonaEdits, markPersonaEdit } from "./persona-transfer.js";
 
 export function renderPersonas(app) {
   const c = app.state.config;
@@ -18,6 +18,7 @@ export function renderPersonas(app) {
   app.state.personaSelection = selected;
   const d = app.state.personaDrafts[selected];
   const current = c.personas.find((p) => p.id === c.activePersona);
+  const protectedPersona = selected === c.activePersona || c.personas.length <= 1;
   const models = c.models.filter(
     (m) =>
       m.type === "chat" &&
@@ -37,7 +38,12 @@ export function renderPersonas(app) {
   ${d.configRevision !== c.revision ? '<div class="configuration-warning">配置已有更新。请重新读取后再保存，当前输入尚未丢弃。</div>' : ""}
   <div class="persona-meta-fields"><label class="form-field"><span>人格名称</span><input name="name" required maxlength="100" placeholder="例如：写作助手" value="${e(d.name)}"></label><label class="form-field"><span>对话模型</span><select name="model"><option value="">跟随工作空间选择</option>${models.map((m) => `<option value="${e(m.id)}" ${m.id === d.model ? "selected" : ""}>${e(m.name)}</option>`).join("")}</select></label></div>
   <div class="persona-prompt-body"><label for="persona-prompt-text"><strong>人格内容</strong></label><p class="hint">具体写明身份、性格、回答方式和行为要求。这段内容会作为系统提示词发送给模型。</p><textarea id="persona-prompt-text" name="prompt" aria-label="人格内容" spellcheck="false" required placeholder="例如：你是一位严谨的写作助手。回答简洁，先给结论，再说明理由。">${e(d.prompt)}</textarea>
-  <p class="form-error" id="persona-error" role="alert"></p><div class="persona-save-row row"><span class="muted" id="persona-save-state">${d.dirty ? "有未保存的修改" : selected === c.activePersona ? "已保存 · 当前聊天正在使用" : "已保存 · 尚未指定为聊天人格"}</span><div class="row"><button class="btn" type="submit" value="save">保存</button><button class="btn primary" type="submit" value="activate">${icon("check")}保存并启用</button></div></div><p class="hint persona-help">保存：保留配置。保存并启用：同时指定给聊天，保持当前会话不变。</p>${!creating && selected === c.activePersona ? '<button type="button" class="btn small tonal" data-test-persona>开始新会话测试</button>' : ""}</div></form>`
+  <p class="form-error" id="persona-error" role="alert"></p><div class="persona-save-row row"><span class="muted" id="persona-save-state">${d.dirty ? "有未保存的修改" : selected === c.activePersona ? "已保存 · 当前聊天正在使用" : "已保存 · 尚未指定为聊天人格"}</span><div class="row"><button class="btn" type="submit" value="save">保存</button><button class="btn primary" type="submit" value="activate">${icon("check")}保存并启用</button></div></div><p class="hint persona-help">保存：保留配置。保存并启用：同时指定给聊天，保持当前会话不变。</p>
+  ${creating ? "" : `<div class="row persona-save-row">
+    ${selected === c.activePersona ? '<button type="button" class="btn small tonal" data-test-persona>开始新会话测试</button>' : ""}
+    <div class="row">${protectedPersona ? '<small>启用其他人格后可删除</small>' : ""}
+    <button type="button" class="btn small danger" data-delete-persona${protectedPersona ? " disabled" : ""}>删除人格</button></div>
+  </div>`}</div></form>`
   }</section></div>`;
 }
 async function loadPersona(app, id) {
@@ -62,6 +68,47 @@ async function loadPersona(app, id) {
     if (app.state.page === "personas") app.render();
   }
 }
+function setSaving(form, saving) {
+  for (const control of form.elements) {
+    if (saving && control.disabled) control.dataset.keepDisabled = "true";
+    control.disabled = saving || !!control.dataset?.keepDisabled;
+    if (!saving && control.dataset) delete control.dataset.keepDisabled;
+  }
+  form.querySelector("#persona-save-state").textContent = saving ? "正在保存…" : "有未保存的修改";
+}
+
+function confirmDeletion(app, id, draft) {
+  const s = app.state;
+  const target = s.config.personas.find(p => p.id === id);
+  if (!target || id === s.config.activePersona || s.config.personas.length <= 1) return;
+  if (draft.dirty) return app.toast("请先保存或放弃该人格的修改，再删除。", true);
+  if (s.personaSaving || s.personaLoading) return app.toast("请等待人格读写完成。", true);
+  const { revision, configRevision } = draft;
+  const duplicate = s.config.personas.some(p => p.id !== id && p.name === target.name);
+  app.dialog(
+    "删除人格？",
+    `<p>确定删除「<strong>${e(target.name)}</strong>」${duplicate ? `（${e(id)}）` : ""} 吗？</p>
+     <p>删除后无法在控制台撤销。已有聊天记录、记忆和人格原文文件都会保留。</p>`,
+    async () => {
+      await checkPersonaEdits(app, id, configRevision);
+      if (s.page !== "personas" || s.personaSelection !== id || s.personaDrafts[id] !== draft ||
+          s.personaSaving || s.personaLoading || s.config.revision !== configRevision)
+        throw Error("当前人格或页面已变化，请重新确认。");
+      const config = await api("/api/persona/delete", { id, revision, configRevision, confirmed: true });
+      delete s.personaDrafts[id];
+      if (s.personaSelection === id) s.personaSelection = config.activePersona;
+      // Only this registration changed. Preserve unrelated edits and older conflicts.
+      for (const other of Object.values(s.personaDrafts))
+        if (other.configRevision === configRevision) other.configRevision = config.revision;
+      s.config = config;
+      if (s.page === "personas") app.render();
+      app.toast("已删除人格，聊天记录和记忆已保留。");
+    },
+    "确认删除",
+    true,
+  );
+}
+
 export function bindPersonas(app) {
   const root = app.content;
   bindPersonaTransfer(app);
@@ -80,6 +127,10 @@ export function bindPersonas(app) {
     (b) =>
       (b.onclick = () => {
         app.state.personaSelection = b.dataset.persona;
+        // Switching the active persona can leave a clean cached editor at an old revision.
+        const cached = app.state.personaDrafts[b.dataset.persona];
+        if (cached && !cached.dirty && cached.configRevision !== app.state.config.revision)
+          delete app.state.personaDrafts[b.dataset.persona];
         app.render();
       }),
   );
@@ -110,7 +161,11 @@ export function bindPersonas(app) {
     return;
   }
   const form = root.querySelector("#persona-form");
+  root.querySelector("[data-delete-persona]")?.addEventListener("click", () => confirmDeletion(app, id, d));
+  // Navigation replaces the form. Only the draft being submitted stays locked.
+  if (app.state.personaSaving === d) setSaving(form, true);
   form.oninput = () => {
+    if (app.state.personaSaving === d) return;
     d.name = form.elements.name.value;
     d.model = form.elements.model.value;
     d.prompt = form.elements.prompt.value;
@@ -136,32 +191,46 @@ export function bindPersonas(app) {
       configRevision: d.configRevision,
       activate,
     };
-    app.state.personaSaving = true;
-    const controls = [...form.elements];
-    controls.forEach((el) => (el.disabled = true));
+    app.state.personaSaving = d;
+    errorBox.textContent = "";
+    setSaving(form, true);
+    let result;
     try {
-      const result = await api("/api/persona/config", payload);
-      app.state.config = result.config;
-      app.state.personaDrafts[result.persona.id] = {
-        ...result.persona,
-        model: result.persona.model || "",
-        configRevision: result.config.revision,
-        dirty: false,
-      };
-      if (id === "new") delete app.state.personaDrafts.new;
-      app.state.personaSelection = result.persona.id;
+      result = await api("/api/persona/config", payload);
+    } catch (error) {
+      const current = app.state.personaSelection === id && app.state.personaDrafts[id] === d
+        ? app.content.querySelector("#persona-form") : null;
+      if (current) {
+        setSaving(current, false);
+        current.querySelector("#persona-error").textContent = error.message;
+      } else app.toast(error.message, true);
+      return;
+    } finally {
+      app.state.personaSaving = false;
+    }
+    app.state.config = result.config;
+    app.state.personaDrafts[result.persona.id] = {
+      ...result.persona,
+      model: result.persona.model || "",
+      configRevision: result.config.revision,
+      dirty: false,
+    };
+    if (id === "new" && app.state.personaDrafts.new === d) {
+      delete app.state.personaDrafts.new;
+      if (app.state.personaSelection === id) app.state.personaSelection = result.persona.id;
+    }
+    // A status refresh failure cannot undo a completed create or make it retryable.
+    try {
       await app.refreshStatus();
-      app.render();
       app.toast(
         activate
           ? `已启用「${result.persona.name}」，继续使用当前会话`
           : "人格已保存",
       );
-    } catch (error) {
-      errorBox.textContent = error.message;
+    } catch {
+      app.toast("人格已保存，刷新状态失败，请勿重复提交。", true);
     } finally {
-      app.state.personaSaving = false;
-      controls.forEach((el) => (el.disabled = false));
+      if (app.state.page === "personas" || activate) app.render();
     }
   };
   root.querySelector("[data-test-persona]")?.addEventListener("click", async () => {

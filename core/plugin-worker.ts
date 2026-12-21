@@ -76,7 +76,7 @@ peer.bind("entry", {
       facades.set(service, facade);
       return facade;
     };
-    for (const key of ["apiVersion", "logger", "signal", "config", "llm", "memory", "approval", "channels", "models", "modelPresets", "personas", "sessions"])
+    for (const key of ["apiVersion", "logger", "signal", "config", "llm", "memory", "approval", "channels", "models", "modelPresets", "marketplace", "personas", "sessions"])
       Object.defineProperty(ctx, key, { enumerable: true, get: () => serviceFacade(key, remote[key]) });
     const registerTool = (tool: any, mode: "register" | "registerTransient" | "registerMultimodal") => remote.tools[mode]({ ...tool, run: async (...args: any[]) => {
         try { return await tool.run(...args); }

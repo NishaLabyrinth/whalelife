@@ -47,12 +47,12 @@ function watchEditors(app) {
   return watcher;
 }
 
-async function checkExport(app, id, revision) {
-  const { channel } = watchers.get(app);
+export async function checkPersonaEdits(app, id, revision) {
+  const channel = watchers.get(app)?.channel;
   const draft = app.state.personaDrafts[id];
   if (draft?.dirty || app.state.personaSaving) throw Error(unsaved);
   if (revision !== app.state.config.revision || (draft && draft.configRevision !== revision))
-    throw Error("配置已更改，请重新读取人格后再导出。");
+    throw Error("配置已更改，请重新读取人格后再试。");
   if (navigator.locks) {
     const available = await navigator.locks.request(lockName(id), { ifAvailable: true }, lock => !!lock);
     if (!available) throw Error(unsaved);
@@ -66,7 +66,7 @@ async function checkExport(app, id, revision) {
       await new Promise(resolve => setTimeout(resolve, 180));
     } finally { channel.removeEventListener("message", receive); }
     if (blocked) throw Error(unsaved);
-  } else throw Error("当前浏览器无法核对其他窗口的编辑状态，请更换浏览器后再导出。");
+  } else throw Error("当前浏览器无法核对其他窗口的编辑状态，请更换浏览器后再试。");
   if (app.state.personaDrafts[id]?.dirty) throw Error(unsaved);
   return draft?.revision;
 }
@@ -218,7 +218,7 @@ function openTransfer(app, tab) {
          ? "插件仅获得本次选中的资料，可能保存副本。交付后无法收回。"
          : "只创建一个新人格，使用默认权限。不会覆盖或切换人格，也不会导入模型、记忆和聊天记录。"}</p>`,
       exporting ? "仅允许本次" : "确认创建", async () => {
-        if (selection) await checkExport(app, selection.id, configRevision);
+        if (selection) await checkPersonaEdits(app, selection.id, configRevision);
         if (!ticket || !dialog.open) return;
         if (performance.now() >= deadline) throw Error("本次操作已过期，请重新选择。");
         clearTimeout(timeout);
@@ -299,7 +299,7 @@ function openTransfer(app, tab) {
             if (!id) throw Error("请先保存一个人格。");
             const fields = ["name", "prompt"].filter(field => get(`[name=${field}]`).checked);
             if (!fields.length) throw Error("请至少选择一项导出内容。");
-            const revision = await checkExport(app, id, configRevision);
+            const revision = await checkPersonaEdits(app, id, configRevision);
             deadline = performance.now() + 120000;
             if (dialog.open) review(plugin, await call("previewExport", { ...target, id, fields, revision }), { id, fields });
           } else {

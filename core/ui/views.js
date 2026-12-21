@@ -19,6 +19,7 @@ import { bindHostUpdate, hostUpdateContent } from "./host-updates.js";
 import { bindConsoleAccess, consoleAccessContent, refreshConsoleAccess, setStartupControlsBusy } from "./console-access.js";
 import { bindNetworkSettings, networkSettingsContent } from "./network-settings.js";
 import { bindPluginUpdateCheck, checkPluginsButton, checkPluginsStatus } from "./plugin-updates.js";
+import { bindMarketplace, marketplaceButton } from "./marketplace.js";
 
 const typeIcon = (type) =>
   type === "embedding" ? "vector" : type === "chat" ? "chat" : "sliders";
@@ -266,9 +267,10 @@ export function renderPlugins(app) {
   const cards = visiblePluginCards(app.state.status);
   return `<header class="page-heading plugin-hub-heading">
     <div><h1>插件管理</h1><p>${plugins.length} 个扩展插件${cards.length !== plugins.length ? ` · ${cards.length} 个入口` : ""}</p></div>
-    <div class="plugin-heading-actions">${checkPluginsButton(app.state)}
+    <div class="plugin-heading-actions">${marketplaceButton()}${checkPluginsButton(app.state)}
       <a class="btn primary store-launch" href="#market" aria-haspopup="dialog" aria-controls="store-drawer">${icon("cube")}插件商店</a></div>
   </header>
+  <section id="marketplace-panel" class="panel" aria-label="AI 商店权限" hidden></section>
   <section id="installed-plugins" aria-label="已安装插件">
     ${checkPluginsStatus(app.state)}
     <div data-official-read-status role="status"></div>
@@ -281,6 +283,7 @@ export function renderPlugins(app) {
   </footer>`;
 }
 export function bindPlugins(app) {
+  bindMarketplace(app);
   bindPluginActions(app);
   bindPluginUpdateCheck(app, app.content);
   bindManagementIcons(app);

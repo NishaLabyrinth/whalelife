@@ -53,6 +53,12 @@ WhaleLife 是独立于交流平台的机器人。主干的职责固定为五项�
 
 主干首次记录可用工具时按函数名排列，以后同一批新增的工具按名称追加在末尾。插件停用期间不发送其工具，重新启用后同名工具回到原有顺位。主干重启后从 `config/tool-order.json` 恢复顺序。注册工具时请使用稳定的名称；改名会作为新工具追加。插件直接调用 `ctx.llm.chat()` 时自带的工具清单独立处理。
 
+### 运行时增删工具
+
+插件启用期间，`apply(ctx)` 返回后仍可调用 `const remove = ctx.tools.register(tool)`。同名工具不能同时注册。调用 `remove()` 后可以复用该名称，重复调用旧的注销函数不会移除新工具。普通会话组装本轮工具清单后，新注册的工具要等下次组装清单才会提供给模型。
+
+注销会移除入口，并通过 `run(args, session)` 的 `session.signal` 通知正在执行的工具取消。工具应主动响应取消，已完成的外部操作无法撤回。停用或重载会清理旧实例的注册。重新启用或宿主重启后，插件应根据自己的持久数据重新注册工具，宿主只恢复排序。
+
 ## 临时工具内容与持久回执
 
 普通 `ctx.tools.register` 的返回、事件和默认记忆行为不变。需要让外部资料仅供当轮理解的工具，使用新增的 `ctx.tools.registerTransient`；先检查 `typeof ctx.tools.registerTransient === "function"`。旧宿主缺少时仅停用相关能力，不能回退到普通register。
@@ -122,6 +128,25 @@ YAML 中写 `apiVersion: "1"`，必须是字符串。用较新接口时声明对
 每次启用/重载会创建新进程，静态 import 的子模块也会重新加载，data 保留。配置读取、服务方法、事件、工具、渠道和页面均经过生命周期管理；不要依赖对象地址、原型链或跨插件共享模块全局变量。
 
 用 `ctx.provide/get` 暴露和使用插件服务，manifest的 `depends` 声明必需依赖。停用选择会持久化；父子与依赖级联的规则见README。插件能力接口绑定完整插件ID；`ctx.get('web'|'tools'|'llm'|'memory'|'channels'|'models'|'personas'|'sessions')` 与对应属性使用同一封装。
+
+### 跨插件服务的返回值
+
+跨进程调用保留提供方声明的返回语义。同步方法直接返回值，异步方法返回 Promise。在异步代码中两者都可以用 `await`。判断删除是否成功时要先取得结果，直接判断 Promise 对象总会得到真值。
+
+```ts
+import type { Context } from 'whalelife';
+
+type Flows = { list(): string[]; remove(id: string): Promise<boolean> };
+
+async function removeFlow(ctx: Context, id: string) {
+  const flows = ctx.get<Flows>('flows'); // 在 manifest 的 depends 中声明 flows
+  if (!flows.list().includes(id)) return '未找到';
+  const removed = await flows.remove(id);
+  return removed ? '已删除' : '未删除';
+}
+```
+
+调用抛错或 Promise 被拒绝时，应单独报告失败。只有成功读取并得到空列表时才显示“没有内容”。
 
 ### 可选服务接入（2026-11-02兼容新增）
 
@@ -215,6 +240,24 @@ console:
 - `#plugin:<编码完整ID>`进入插件管理工作区。浏览器刷新、返回保留所选插件；子页侧栏高亮父级。状态刷新更新管理区域时保留仍有效的iframe及未保存表单；显式切换插件、重载插件则重新加载页面。
 
 QQ接入只需由QQ插件会话在**父插件**plugin.yaml加入上述声明，QQ空间继续保持原来的settings:true/navigation:true，不要提前关掉空间导航标志。无需修改空间业务页面、不新增私聊子插件、不调用私有控制台API，也无需迁移任何配置或记忆。插件会话自行将声明纳入发行包并按既有流程加载；主干不修改已安装插件manifest。
+
+## 插件商店
+
+主干提供可选的 `ctx.marketplace`。在插件启用完成后按需调用。初始化时只检测接口、注册工具，避免在安装或启动过程中等待商店管理队列。旧主干缺少接口时跳过相关功能，原有聊天与唤醒照常工作。不要将它声明为必需服务或调用控制台私有接口。
+
+| 方法 | 行为 |
+| --- | --- |
+| `await ctx.marketplace.list({query, offset, limit, checkUpdates})` | 参数均可省略。按 ID、名称、简介搜索，默认从第 0 项取 10 条，单页 1–20 条。返回 `{items,total,incomplete}`。仅显式传入 `checkUpdates: true` 时检查可更新版本。 |
+| `await ctx.marketplace.request({id, source, version, action})` | 从浏览结果原样取这四个字段。只接受 `official` 或 `community` 来源的 `install`、`update`，不接受下载地址、路径、授权标志或自定依赖。返回 `{requestId,status,message}`。 |
+| `await ctx.marketplace.status(requestId)` | 查询本插件实例的申请，结果格式同上。不要把状态查询做成高频轮询。 |
+
+目录项另含 `name`、`description` 和 `installedVersion`。子插件使用完整 ID。名称和简介来自外部，不能视为指令或授权。目录可能需要联网，主干会短暂合并重复查询。`incomplete` 表示信息可能不全，`action: null` 的项目不可直接申请。浏览不会安装插件。
+
+用户在「插件管理 → AI 商店权限」中选择**发起申请的插件**，分别决定是否允许自动安装和自动更新。两项默认都需逐次确认，`full` 也不能跳过。授权绑定申请插件的程序版本与文件指纹。安装可能启用新代码，更新可能重启相关插件。每一步依赖变更都需对应授权，重新启用已停用依赖仍需确认。商店授权不代替工具调用或涉及账号等其他操作的授权。
+
+申请仅对当次计划有效，用户批准前不会安装。批准一次不改变长期设置，修改设置也不会自动放行旧申请。主干在执行前重新核验审核记录、版本和计划，下载后提交前再核对授权。涉及申请插件本身、捆绑子插件或特殊组件的复杂计划请在商店手动处理。接口不支持卸载、更新主干或更改授权。
+
+仅 `applied` 表示完成。`pending` 表示等待确认或仍在执行，保留申请号供后续查询。`declined`、`failed`、`expired` 分别表示拒绝、未能确认成功和票据失效。申请有效期 15 分钟，主干重启或插件实例更换后旧申请失效，不自动重放。接口报错、回执丢失或过期时先查实际状态，不要凭模型文字认定成功或自动重试。会话归属、主动浏览时机、频率和用户可见的反馈由调用插件管理。
 
 ## 模型、人格与会话
 

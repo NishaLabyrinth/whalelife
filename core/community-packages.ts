@@ -119,9 +119,9 @@ export class CommunityPackages {
     return this.manager.updatePlan(id, version);
   }
 
-  applyUpdate(input: {id: string; version: string; planKey: string}) {
+  applyUpdate(input: {id: string; version: string; planKey: string}, guard?: () => void) {
     if (!this.ids.has(input.id)) throw Object.assign(Error("这个插件的发行包已撤回或尚未通过审核。"), {status:409});
-    return this.manager.apply({...input, action:"update"});
+    return this.manager.apply({...input, action:"update"}, guard);
   }
 
   async list() {
@@ -135,10 +135,10 @@ export class CommunityPackages {
     }) };
   }
 
-  async apply(input: {id?: unknown; action?: unknown; planKey?: unknown}) {
+  async apply(input: {id?: unknown; action?: unknown; planKey?: unknown}, guard?: () => void) {
     if (typeof input?.id !== "string" || !this.ids.has(input.id) || input.action !== "install")
       throw Object.assign(Error("请选择已审核发行包的社区插件并确认安装。"), {status:409});
-    return this.manager.apply(input);
+    return this.manager.apply(input, guard);
   }
 }
 

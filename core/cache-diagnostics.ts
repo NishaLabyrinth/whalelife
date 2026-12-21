@@ -41,7 +41,7 @@ export class CacheDiagnostics {
     const duplicates = this.models.config.models.filter((m: any) => m.provider === provider.id && m.model === provider.model);
     const optimized = mode === "optimized";
     const costBaseline = optimized ? duplicates.find((m: any) => m.id === model)?.cache_cost_baseline : undefined;
-    return { archiveRoot: this.archiveRoot, modelId: model, providerId: provider.id, provider, optimized, costBaseline,
+    return { archiveRoot: this.archiveRoot, modelId: model, providerId: provider.id, provider, optimized, builtin: mode === "builtin", costBaseline,
       model: provider.model, uniqueModel: duplicates.length === 1, configMtimeMs: (await stat(this.models.file)).mtimeMs };
   }
   private async evidence(model: string, current: ReturnType<CacheDiagnostics["current"]>) {

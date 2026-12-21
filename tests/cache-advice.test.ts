@@ -117,6 +117,56 @@ test("only repeated, recent low hits in long inputs from one conversation sugges
   }
 });
 
+test("#105: twelve low-hit turns still qualify when the latest three span 1h 53m 40s", async () => {
+  const root = await fixture(), key = target(root);
+  const ages = [0, 112 * minute + 51000, 113 * minute + 40000];
+  for (let i = 0; i < 12; i++) await run(root, now - (ages[i] ?? i * 60 * minute), usage(30000, 1200));
+  const { observed, advice } = await readCacheAdvice(key);
+  assert.equal(observed.measured_long_turns, 12);
+  assert.equal(observed.cached_input_percent, 4);
+  assert.equal(advice.code, "test");
+  assert.match(advice.message, /六轮/);
+  assert.doesNotMatch(advice.message, /一小时内/);
+  assert.equal((await readCacheAdvice({ ...key, optimized: true })).advice.code, "insufficient");
+  assert.equal((await readCacheAdvice({ ...key, builtin: true })).advice.code, "insufficient");
+});
+
+test("the one-hour boundary stays inclusive and slower chats need six consecutive low hits", async () => {
+  const root = await fixture(), key = target(root);
+  for (const age of [0, 30 * minute, 60 * minute]) await run(root, now - age, usage(4096, 0));
+  assert.equal((await readCacheAdvice(key)).advice.code, "test");
+  const slow = await fixture(), slowKey = target(slow);
+  for (const age of [0, 30 * minute, 60 * minute + 1, 120 * minute, 180 * minute])
+    await run(slow, now - age, usage(4096, 0));
+  const five = await readCacheAdvice(slowKey);
+  assert.equal(five.advice.code, "insufficient");
+  assert.match(five.advice.message, /超过一小时/);
+  await run(slow, now - 240 * minute, usage(4096, 0));
+  assert.equal((await readCacheAdvice(slowKey)).advice.code, "test");
+  assert.equal((await readCacheAdvice({ ...slowKey, configMtimeMs: now - 240 * minute })).advice.code, "insufficient");
+  await run(slow, now + 1, usage(4096, 4000));
+  assert.equal((await readCacheAdvice({ ...slowKey, now: now + 1 })).advice.code, "healthy");
+});
+
+test("sustained low hits cannot pool sessions, skip missing or short inputs, or rely on partial records", async () => {
+  for (const variant of ["session", "short", "missing", "threshold", "incomplete"]) {
+    const root = await fixture();
+    for (let i = 0; i < 12; i++) {
+      const at = now - i * 90 * minute;
+      if (i !== 4) await run(root, at, usage(30000, 0));
+      else if (variant === "session") await run(root, at, usage(30000, 0), { session: "another" });
+      else if (variant === "short") await run(root, at, usage(4095, 0));
+      else if (variant === "missing") await run(root, at, { prompt_tokens: 30000 });
+      else if (variant === "threshold") await run(root, at, usage(30000, 6000));
+      else await writeFile(await run(root, at, usage(30000, 0)), "incomplete");
+    }
+    const report = await readCacheAdvice(target(root));
+    assert.ok(report.observed.cached_input_percent! < 20);
+    assert.equal(report.observed.limited, variant === "incomplete");
+    assert.equal(report.advice.code, "insufficient", variant);
+  }
+});
+
 test("the sample covers seven days and at most the twelve latest matching turns across sessions", async () => {
   const root = await fixture(), key = { ...target(root), configMtimeMs: now - 10 * day };
   await run(root, now - 8 * day, usage(6000, 0));
