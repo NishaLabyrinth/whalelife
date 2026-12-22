@@ -2474,6 +2474,37 @@ window.WHALELIFE_CATALOG = {
           "dependencies": {}
         }
       ]
+    },
+    {
+      "id": "voice-gsv/hub",
+      "icon": "assets/community-icons/fe070bee89922b6d469410ef670ca5d333c093cc8cf8062c1f0e13092c2ea535.png",
+      "author": "SSSSmallSlimeSmile",
+      "name": "嗓子 · GSV 翻唱",
+      "description": "使用嗓子中的音色翻唱歌曲，支持片段试听、和声保留、批量队列和混音。需另备本地引擎。",
+      "repository": "https://github.com/SSSSmallSlimeSmile/whalelife-community-voice-cover",
+      "feedback": "https://github.com/SSSSmallSlimeSmile/whalelife-community-voice-cover/issues",
+      "dependencies": [
+        "voice-gsv"
+      ],
+      "collected": "2026-12-22",
+      "stars": 0,
+      "verifiedReleases": [
+        {
+          "version": "0.3.15",
+          "hostRange": "0.1.26",
+          "platform": "win32",
+          "arch": "x64",
+          "assetUrl": "https://github.com/SSSSmallSlimeSmile/whalelife-community-voice-cover/releases/download/v0.3.15/voice-gsv-hub-0.3.15.wlpkg.gz",
+          "sizeBytes": 138300,
+          "sha256": "665f7a5394f588f6d4ae1c97c657d49d8c2ba8f3443571b5eb8e24d9f08d229a",
+          "dependencies": {
+            "voice-gsv": "0.8.11"
+          },
+          "parentCompatibility": "minimum"
+        }
+      ],
+      "version": "0.3.15",
+      "installation": "https://github.com/SSSSmallSlimeSmile/whalelife-community-voice-cover/blob/dde5248c31b0420f02dace7999c51d41fbb6d245/README.md"
     }
   ]
 };
