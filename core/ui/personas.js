@@ -191,6 +191,7 @@ export function bindPersonas(app) {
       configRevision: d.configRevision,
       activate,
     };
+    const submittedConfig = app.state.config;
     app.state.personaSaving = d;
     errorBox.textContent = "";
     setSaving(form, true);
@@ -208,25 +209,39 @@ export function bindPersonas(app) {
     } finally {
       app.state.personaSaving = false;
     }
-    app.state.config = result.config;
-    app.state.personaDrafts[result.persona.id] = {
-      ...result.persona,
-      model: result.persona.model || "",
-      configRevision: result.config.revision,
-      dirty: false,
-    };
+    // A refresh can observe A → B → A with the original revision hash.
+    // Never replace a snapshot read during the save with its delayed receipt.
+    if (app.state.config === submittedConfig) app.state.config = result.config;
+    const savedId = result.persona.id;
+    const editor = app.state.personaDrafts[savedId];
+    if (!editor || editor === d) {
+      app.state.personaDrafts[savedId] = {
+        ...result.persona,
+        model: result.persona.model || "",
+        configRevision: result.config.revision,
+        dirty: false,
+      };
+    }
     if (id === "new" && app.state.personaDrafts.new === d) {
       delete app.state.personaDrafts.new;
-      if (app.state.personaSelection === id) app.state.personaSelection = result.persona.id;
+      if (app.state.personaSelection === id) app.state.personaSelection = savedId;
     }
     // A status refresh failure cannot undo a completed create or make it retryable.
     try {
       await app.refreshStatus();
-      app.toast(
-        activate
-          ? `已启用「${result.persona.name}」，继续使用当前会话`
-          : "人格已保存",
-      );
+      const current = app.state.config;
+      const active = app.state.status?.persona;
+      // A concurrent refresh may also have read *before* the write. Resolve
+      // conflicting snapshots with a read, unless a newer one arrives meanwhile.
+      if (current.revision !== result.config.revision || (active && active !== current.activePersona)) {
+        const latest = await api("/api/model-config");
+        if (app.state.config === current) app.state.config = latest;
+      }
+      const config = app.state.config;
+      const confirmed = config.personas.find(p => p.id === config.activePersona);
+      if (!activate || !confirmed) app.toast("人格已保存");
+      else if (confirmed.id === savedId) app.toast(`已启用「${confirmed.name}」，继续使用当前会话`);
+      else app.toast(`人格已保存，当前聊天人格为「${confirmed.name}」`);
     } catch {
       app.toast("人格已保存，刷新状态失败，请勿重复提交。", true);
     } finally {
