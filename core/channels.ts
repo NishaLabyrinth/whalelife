@@ -362,7 +362,7 @@ export class Channels {
           sessionId: id, receipts: previous?.receipts ?? {},
         };
         return { route, result: id };
-      });
+      }, "binding");
     });
     this.bindingQueue = job.catch(() => {});
     return job;
@@ -402,15 +402,15 @@ export class Channels {
       return { result: { sessionId: own.sessionId, receipt: { ...leader.receipt,
         external_message_id: messageId, fingerprint: own.receipt.fingerprint,
         group_message_id: own.receipt.group_message_id } } };
-    });
+    }, { messageKey: this.receiptKey(messageId, direction), leader: true });
   }
   private async save(id: string, route: ChannelRoute, receipt: Receipt, mode: "update" | "reserve" | "delivery" = "update"): Promise<StoredReceipt | undefined> {
     // Keep the delivery id/status for deduplication, never the temporary reply or echoed error.
     if (receipt.transient) receipt = { ...receipt, text: undefined,
       ...(receipt.error ? { error: "临时回复处理失败，原文及原始错误未保存；请核对实际投递状态。" } : {}) };
+    const key = this.receiptKey(receipt.external_message_id, receipt.direction);
     const previous = await this.memory.channelRoute(receipt.channel_key, async (state: RouteState | undefined) => {
       if (!state || state.sessionId !== id) throw Error("渠道绑定已改变，不能保存旧会话回执");
-      const key = this.receiptKey(receipt.external_message_id, receipt.direction);
       const stored = state.receipts[key];
       if (mode === "reserve" && stored) return { result: stored };
       if (mode === "delivery" && (!stored || !["generated", "delivery_failed"].includes(stored.receipt.status))) {
@@ -420,7 +420,7 @@ export class Channels {
       return { route: { ...state, receipts: {
         ...state.receipts, [key]: { sessionId: id, receipt: routingReceipt(receipt) },
       } }, result: undefined as StoredReceipt | undefined };
-    });
+    }, { messageKey: key });
     if (previous) return previous;
     await this.memory.appendEvent({
       ...receipt, session: id, channel: route.channel, account: route.account, peer: route.peer,
