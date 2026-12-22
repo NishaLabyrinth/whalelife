@@ -1132,16 +1132,46 @@ window.WHALELIFE_CATALOG = {
     {
       "id": "voice-gsv",
       "name": "嗓子 · GSV",
-      "version": "0.7.19",
+      "version": "0.8.13",
       "author": "SSSSmallSlimeSmile",
       "description": "使用 GSV.CPP 合成中文语音，支持本地引擎、参考音和朗读。需按说明安装完整引擎并配置音色。",
       "repository": "https://github.com/SSSSmallSlimeSmile/whalelife-plugin-voice-gsv",
-      "installation": "https://github.com/SSSSmallSlimeSmile/whalelife-plugin-voice-gsv/blob/d293d75d32065a03af8c0d47f847de2f940810e1/README.md",
+      "installation": "https://github.com/SSSSmallSlimeSmile/whalelife-plugin-voice-gsv/blob/5f19a166331baf52015da218a9c8352d5cb5a2bb/README.md",
       "feedback": "https://github.com/SSSSmallSlimeSmile/whalelife-plugin-voice-gsv/issues",
       "dependencies": [],
       "collected": "2026-12-04",
       "stars": 0,
       "verifiedReleases": [
+        {
+          "version": "0.8.13",
+          "hostRange": "0.1.26",
+          "platform": "win32",
+          "arch": "x64",
+          "assetUrl": "https://github.com/SSSSmallSlimeSmile/whalelife-plugin-voice-gsv/releases/download/v0.8.13/voice-gsv-0.8.13.wlpkg.gz",
+          "sizeBytes": 606845,
+          "sha256": "a11e237c0e3eb731939e8b4eb0feb3e858ad15d672093cb2404644fcc86a7975",
+          "dependencies": {}
+        },
+        {
+          "version": "0.8.13",
+          "hostRange": "0.1.26",
+          "platform": "linux",
+          "arch": "x64",
+          "assetUrl": "https://github.com/SSSSmallSlimeSmile/whalelife-plugin-voice-gsv/releases/download/v0.8.13/voice-gsv-0.8.13.wlpkg.gz",
+          "sizeBytes": 606845,
+          "sha256": "a11e237c0e3eb731939e8b4eb0feb3e858ad15d672093cb2404644fcc86a7975",
+          "dependencies": {}
+        },
+        {
+          "version": "0.8.13",
+          "hostRange": "0.1.26",
+          "platform": "linux",
+          "arch": "arm64",
+          "assetUrl": "https://github.com/SSSSmallSlimeSmile/whalelife-plugin-voice-gsv/releases/download/v0.8.13/voice-gsv-0.8.13.wlpkg.gz",
+          "sizeBytes": 606845,
+          "sha256": "a11e237c0e3eb731939e8b4eb0feb3e858ad15d672093cb2404644fcc86a7975",
+          "dependencies": {}
+        },
         {
           "version": "0.7.19",
           "hostRange": "0.1.20",
@@ -2206,9 +2236,39 @@ window.WHALELIFE_CATALOG = {
       "dependencies": [],
       "collected": "2026-12-20",
       "stars": 0,
-      "version": "0.4.6",
-      "installation": "https://github.com/xueheyezi/whalelife-plugin-whale-song/blob/cf7539271172d33fa1cbd38766b293c035985159/README.md",
+      "version": "0.4.19",
+      "installation": "https://github.com/xueheyezi/whalelife-plugin-whale-song/blob/ccc8369e904aceb71fa1ba9799c34e8315d2ccfb/README.md",
       "verifiedReleases": [
+        {
+          "version": "0.4.19",
+          "hostRange": "0.1.29",
+          "platform": "win32",
+          "arch": "x64",
+          "assetUrl": "https://github.com/xueheyezi/whalelife-plugin-whale-song/releases/download/v0.4.19/whale-song-0.4.19.wlpkg.gz",
+          "sizeBytes": 1187979,
+          "sha256": "af5e8e84c1bff9f2bb8fc0f5ec70227b2720f27914670e0a647ee10f13b1d49c",
+          "dependencies": {}
+        },
+        {
+          "version": "0.4.19",
+          "hostRange": "0.1.29",
+          "platform": "linux",
+          "arch": "x64",
+          "assetUrl": "https://github.com/xueheyezi/whalelife-plugin-whale-song/releases/download/v0.4.19/whale-song-0.4.19.wlpkg.gz",
+          "sizeBytes": 1187979,
+          "sha256": "af5e8e84c1bff9f2bb8fc0f5ec70227b2720f27914670e0a647ee10f13b1d49c",
+          "dependencies": {}
+        },
+        {
+          "version": "0.4.19",
+          "hostRange": "0.1.29",
+          "platform": "linux",
+          "arch": "arm64",
+          "assetUrl": "https://github.com/xueheyezi/whalelife-plugin-whale-song/releases/download/v0.4.19/whale-song-0.4.19.wlpkg.gz",
+          "sizeBytes": 1187979,
+          "sha256": "af5e8e84c1bff9f2bb8fc0f5ec70227b2720f27914670e0a647ee10f13b1d49c",
+          "dependencies": {}
+        },
         {
           "version": "0.4.6",
           "hostRange": "0.1.29",
