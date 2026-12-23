@@ -6,19 +6,22 @@ import { api, escapeHTML as e, extensionPlugins } from "./api.js";
 import { icon } from "./icons.js";
 
 export function pluginTimeoutsButton() {
-  return `<button type="button" class="btn small" id="plugin-timeouts-open" title="插件调用时长（超时会切割该插件）">${icon("bolt")}调用超时</button>`;
+  return `<button type="button" class="btn small" id="plugin-timeouts-open" title="高级设置：插件调用时长（超时会切割该插件）">${icon("bolt")}调用超时（高级）</button>`;
 }
 
 function dialogBody(data, plugins) {
   const { callTimeoutMs, callTimeouts, bounds, defaultCallTimeoutMs } = data;
   const minutes = Math.round(defaultCallTimeoutMs / 60000);
+  const active = data.activeCallTimeouts && typeof data.activeCallTimeouts === "object" ? data.activeCallTimeouts : {};
   const rows = plugins.map((plugin) => {
     const own = Object.hasOwn(callTimeouts, plugin.id) ? callTimeouts[plugin.id] : undefined;
     const label = `${plugin.name || plugin.id} 的调用时长（毫秒）`;
+    const live = Object.hasOwn(active, plugin.id) ? active[plugin.id] : undefined;
+    const tip = `留空跟随当前全局值（${data.activeGlobalMs} 毫秒）` + (live === undefined ? "" : `；运行中的进程按 ${live} 毫秒`);
     return `<div class="plugin-timeout-item">
       <div class="plugin-timeout-name"><strong>${e(plugin.name || plugin.id)}</strong><code>${e(plugin.id)}</code></div>
       <input type="number" min="${bounds.min}" max="${bounds.max}" step="1" data-plugin-timeout="${e(plugin.id)}"
-        value="${own === undefined ? "" : e(own)}" placeholder="跟随全局" title="留空跟随当前全局值（${e(data.activeGlobalMs)} 毫秒）" aria-label="${e(label)}">
+        value="${own === undefined ? "" : e(own)}" placeholder="跟随全局" title="${e(tip)}" aria-label="${e(label)}">
       <button type="button" class="btn small" data-plugin-timeout-save="${e(plugin.id)}">${plugin.status === "active" ? "保存并重载" : "仅保存"}</button>
     </div>`;
   }).join("");
@@ -27,7 +30,8 @@ function dialogBody(data, plugins) {
     <label class="form-field"><span>全局调用时长（毫秒）</span><input id="plugin-timeout-global" type="number"
       min="${e(bounds.min)}" max="${e(bounds.max)}" step="1" value="${e(callTimeoutMs)}"></label>
     <div class="plugin-timeout-row"><button type="button" class="btn small primary" id="plugin-timeout-global-save">保存</button>
-      <small class="hint">当前全局值为 ${e(data.activeGlobalMs)} 毫秒，保存后需重启宿主才生效。</small></div>
+      <small class="hint">当前全局值为 ${e(data.activeGlobalMs)} 毫秒，保存后需重启宿主才生效。</small>
+      <button type="button" class="btn small" id="plugin-timeout-reset-size" title="清除记住的位置和大小，恢复默认窗口">重置窗口大小</button></div>
     <div class="plugin-timeout-filter">
       <h3>单个插件</h3>
       <input type="search" id="plugin-timeout-search" placeholder="搜索插件名或 id" aria-label="搜索插件（按名称或 id 过滤）" autocomplete="off">
@@ -50,13 +54,17 @@ async function openDialog(app) {
   const plugins = extensionPlugins(app.state.status || { plugins: [] })
     .slice()
     .sort((a, b) => String(a.id).localeCompare(String(b.id)));
-  app.dialog("插件调用超时", dialogBody(data, plugins), null);
+  app.dialog("插件调用超时（高级设置）", dialogBody(data, plugins), null);
   const dlg = document.getElementById("dialog");
   if (dlg) {
     applyGeom(dlg);
     clampIntoView(dlg);
     setupFloating(dlg);
   }
+  document.getElementById("plugin-timeout-reset-size")?.addEventListener("click", () => {
+    try { localStorage.removeItem(GEOM_KEY); } catch { /* 记不住就只是不记位置 */ }
+    if (dlg) dlg.style.cssText = "";
+  });
   const note = document.getElementById("plugin-timeout-status");
   if (!note) return;
   let revision = data.revision;
@@ -91,20 +99,30 @@ async function openDialog(app) {
     say("正在保存…");
     let persisted = false;
     try {
-      const patch = plugin ? { overrides: { [plugin.id]: value } } : { callTimeoutMs: value };
+      // 单插件保存时由服务端在同一次请求里完成重载：重载跟着这次保存的先后顺序走，
+      // 迟到的成功回执不会再对更新的进程触发一次重载。
+      const patch = plugin ? { overrides: { [plugin.id]: value }, reload: true } : { callTimeoutMs: value };
       const saved = await api("/api/plugin-runtime", { revision, ...patch });
       revision = saved.revision;
       persisted = true;
       if (!plugin) return say("全局调用时长已保存，重启宿主后生效。");
       const { id } = plugin;
       if (plugin.status !== "active") return say(`${id} 已保存，下次启动时生效。`);
-      say(`${id} 已保存，正在重载…`);
-      await api("/api/plugin", { id, action: "reload" });
-      await app.refreshStatus();
-      const actual = app.state.status.plugins.find(p => p.id === id);
-      if (actual?.status !== "active")
-        return say(`${id} 设置已保存，插件未运行。${actual?.error || "请检查插件状态。"}`, true);
-      say(`已保存并重载 ${id}，当前为 ${value ?? saved.activeGlobalMs} 毫秒。`);
+      const result = (saved.reloaded || []).find(item => item.id === id);
+      // 这份回执可能迟到：再读一次当前设置，按现在真正生效的值说，不把旧回执里的数值当当前值。
+      let fresh = saved;
+      try {
+        fresh = await api("/api/plugin-runtime");
+        revision = fresh.revision;
+      } catch { /* 读不到当前设置就按回执显示 */ }
+      const overrides = fresh.callTimeouts && typeof fresh.callTimeouts === "object" ? fresh.callTimeouts : {};
+      const current = Object.hasOwn(overrides, id) ? overrides[id] : (fresh.activeGlobalMs ?? fresh.callTimeoutMs);
+      try { await app.refreshStatus?.(); } catch { /* 状态刷新失败不影响保存结果 */ }
+      if (result && !result.ok)
+        return say(`${id} 设置已保存，重载后插件未在运行：${result.error || "请检查插件状态。"}`, true);
+      if (fresh.revision !== saved.revision)
+        return say(`已保存并重载 ${id}（${value ?? saved.activeGlobalMs} 毫秒）；随后其他页面又改成了 ${current} 毫秒，现在按 ${current} 毫秒生效。`);
+      say(`已保存并重载 ${id}，当前生效 ${current} 毫秒。`);
     } catch (error) {
       if (persisted) say("设置已保存，未能确认重载结果。" + error.message, true);
       else if (error.status === 409) say("设置已变化，本次未保存。请关闭并重新打开调用超时窗口。", true);
@@ -160,8 +178,9 @@ function applyGeom(dlg) {
   const g = loadGeom();
   if (!g) return;
   const vw = window.innerWidth, vh = window.innerHeight;
-  if (Number.isFinite(g.width)) dlg.style.width = `${clampNum(g.width, Math.min(360, vw - 16), vw - 16)}px`;
-  if (Number.isFinite(g.height)) dlg.style.height = `${clampNum(g.height, Math.min(280, vh - 16), vh - 16)}px`;
+  // 记住的尺寸过小时放大到可用范围：列表至少能露出几行，按钮不至于被挤没。
+  if (Number.isFinite(g.width)) dlg.style.width = `${clampNum(g.width, Math.min(420, vw - 16), vw - 16)}px`;
+  if (Number.isFinite(g.height)) dlg.style.height = `${clampNum(g.height, Math.min(340, vh - 16), vh - 16)}px`;
   if (Number.isFinite(g.left) && Number.isFinite(g.top)) {
     dlg.style.margin = "0";
     dlg.style.left = `${g.left}px`;
@@ -236,7 +255,7 @@ function setupFloating(dlg) {
       const maxW = window.innerWidth - r.left - 8;
       const maxH = window.innerHeight - r.top - 8;
       dlg.style.width = `${clampNum(r.width + e2.clientX - sx, Math.min(420, maxW), maxW)}px`;
-      dlg.style.height = `${clampNum(r.height + e2.clientY - sy, Math.min(300, maxH), maxH)}px`;
+      dlg.style.height = `${clampNum(r.height + e2.clientY - sy, Math.min(320, maxH), maxH)}px`;
     };
     const up = () => {
       grip.removeEventListener("pointermove", move);

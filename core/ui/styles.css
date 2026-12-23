@@ -2266,7 +2266,8 @@ dialog:has(.plugin-timeouts) .dialog-body {
   flex-direction: column;
   flex: 1 1 auto;
   min-height: 0;
-  overflow: hidden;
+  /* 通常列表自己滚、外层不出滚动条；只有窗口太矮或内容放不下时这里兜底滚动。 */
+  overflow: hidden auto;
 }
 dialog:has(.plugin-timeouts) .plugin-timeouts {
   display: flex;
@@ -2279,7 +2280,7 @@ dialog:has(.plugin-timeouts) .plugin-timeouts > * {
 }
 dialog:has(.plugin-timeouts) .plugin-timeout-list {
   flex: 1 1 auto;
-  min-height: 0;
+  min-height: 140px;
   max-height: none;
   overflow-y: auto;
 }

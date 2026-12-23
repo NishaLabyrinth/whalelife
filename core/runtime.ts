@@ -79,6 +79,14 @@ export class Runtime {
   setPluginCallTimeouts(callTimeouts: Record<string, number>) {
     this.processOptions = pluginRuntimeOptions({ ...this.processOptions, callTimeouts: { ...callTimeouts } });
   }
+  /** 各插件进程当前实际使用的调用时长（毫秒）：只在活动中的扩展插件上存在。 */
+  activeCallTimeouts(): Record<string, number> {
+    const result: Record<string, number> = {};
+    for (const record of this.records.values())
+      if (!record.manifest.builtin && record.status === "active" && typeof record.callTimeoutMs === "number")
+        result[record.id] = record.callTimeoutMs;
+    return result;
+  }
   list() {
     return [...this.records.values()].map(
       ({ id, manifest, status, error }) => ({ ...manifest, id, status, error,

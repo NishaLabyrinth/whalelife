@@ -70,6 +70,8 @@ test("单个插件的调用时长覆盖：重载后插件进程与宿主等待�
   const after = await tools.call("call_timeout_env", {}, session);
   assert.equal(after.ok, true);
   assert.equal(after.result, "3000");
+  assert.equal(runtime.activeCallTimeouts()["slow-call"], 3000, "活动插件当前实际使用的时长");
+  assert.equal(runtime.activeCallTimeouts()["constructor"], 800, "没设覆盖的跟随全局");
   const slept = await tools.call("call_timeout_sleep", {}, session);
   assert.equal(slept.ok, true);
   assert.equal(slept.result, "slept");
@@ -77,6 +79,7 @@ test("单个插件的调用时长覆盖：重载后插件进程与宿主等待�
   assert.equal((await tools.call("call_timeout_env", {}, session)).result, "3000");
   await runtime.action("slow-call", "reload");
   assert.equal((await tools.call("call_timeout_env", {}, session)).result, "800");
+  assert.equal(runtime.activeCallTimeouts()["slow-call"], 800);
   assert.equal(runtime.records.get("constructor"), witness);
   assert.equal(witness.status, "active");
 });
@@ -147,7 +150,10 @@ test("控制台读写插件调用时长：全局保存不改运行时，单插�
     },
   };
   const applied: any[] = [];
-  const runtime = { list: () => [{ id: "voice-gsv", status: "stopped" }, { id: "web", builtin: true }], setPluginCallTimeouts(map: Record<string, number>) { applied.push(map); } };
+  const reloads: string[] = [];
+  const runtime = { list: () => [{ id: "voice-gsv", status: "stopped" }, { id: "sample", status: "active" }, { id: "web", builtin: true }],
+    setPluginCallTimeouts(map: Record<string, number>) { applied.push(map); },
+    async action(id: string, action: string) { reloads.push(id + ":" + action); return { id, status: "active" }; } };
   const config = {
     web: { host: "127.0.0.1", port: 0, password: "test-password" },
     providers: [],
@@ -211,6 +217,18 @@ test("控制台读写插件调用时长：全局保存不改运行时，单插�
     assert.equal(cleared.status, 200);
     assert.deepEqual(cleared.value.callTimeouts, {});
     assert.deepEqual(applied.at(-1), {});
+    // 普通保存不重载。
+    assert.deepEqual(reloads, []);
+    // 带 reload 的单插件保存：保存在服务端请求里顺手重载（同一次请求内完成），停用的插件不重载。
+    const reloaded = await json("/api/plugin-runtime", { revision: cleared.value.revision, overrides: { "sample": 4200, "voice-gsv": 5000 }, reload: true });
+    assert.equal(reloaded.status, 200);
+    assert.deepEqual(reloaded.value.callTimeouts, { "sample": 4200, "voice-gsv": 5000 });
+    assert.deepEqual(reloads, ["sample:reload"]);
+    assert.deepEqual(reloaded.value.reloaded, [{ id: "sample", ok: true, status: "active" }]);
+    // reload 不是布尔值：拒绝。
+    assert.equal((await json("/api/plugin-runtime", { revision: reloaded.value.revision, overrides: { "sample": 1234 }, reload: "yes" })).status, 400);
+    assert.equal((await json("/api/plugin-runtime", { revision: reloaded.value.revision, callTimeoutMs: 700000, reload: true })).status, 200);
+    assert.equal(reloads.length, 1, "全局保存不带 reload 时不触发重载");
   } finally {
     await app.close?.();
   }

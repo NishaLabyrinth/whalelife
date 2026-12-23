@@ -415,7 +415,8 @@ export async function startWeb(config: any, services: any, runtime: any) {
       if (pathname === "/api/plugin-runtime" && (req.method === "GET" || req.method === "POST")) {
         const current = services.modelConfig.pluginRuntimeSettings();
         const view = (value: typeof current) => ({ ...value, defaultCallTimeoutMs, bounds: callTimeoutBounds,
-          activeGlobalMs: runtime.globalCallTimeoutMs ?? current.callTimeoutMs });
+          activeGlobalMs: runtime.globalCallTimeoutMs ?? current.callTimeoutMs,
+          activeCallTimeouts: runtime?.activeCallTimeouts?.() ?? {} });
         if (req.method === "GET") return send(200, view(current));
         if (req.headers["content-type"]?.split(";")[0].trim().toLowerCase() !== "application/json")
           return send(415, { error: "请使用 JSON 提交插件运行设置。" });
@@ -423,6 +424,8 @@ export async function startWeb(config: any, services: any, runtime: any) {
         if (!input || typeof input !== "object" || Array.isArray(input))
           return send(400, { error: "插件运行设置格式无效。" });
         if (input.revision !== current.revision) return send(409, { error: "插件运行设置已变化，请刷新后重新编辑。" });
+        if (input.reload !== undefined && typeof input.reload !== "boolean")
+          return send(400, { error: "reload 只能是布尔值。" });
         const patch: { callTimeoutMs?: number; overrides?: Record<string, number | null> } = {};
         if (input.callTimeoutMs !== undefined) {
           if (!validCallTimeout(input.callTimeoutMs))
@@ -450,7 +453,24 @@ export async function startWeb(config: any, services: any, runtime: any) {
         const saved = await services.modelConfig.setPluginRuntimeSettings(current.revision, patch);
         // 单插件覆盖马上交给运行时（对该插件 reload 后生效）；全局值要重启宿主才生效，这里不动。
         if (patch.overrides !== undefined) runtime?.setPluginCallTimeouts?.(saved.callTimeouts);
-        return send(200, view(saved));
+        // 重载与这次保存在同一个请求里完成：顺序跟着保存走，迟到的成功回执不会再触发一次重载。
+        let reloaded: { id: string; ok: boolean; status?: string; error?: string }[] | undefined;
+        if (input.reload === true && patch.overrides !== undefined && typeof runtime?.action === "function") {
+          const statuses = new Map(runtime.list().map((p: { id: string; status?: string }) => [p.id, p.status]));
+          reloaded = [];
+          for (const id of Object.keys(patch.overrides)) {
+            if (statuses.get(id) !== "active") continue;
+            try {
+              const record = await runtime.action(id, "reload");
+              const ok = record?.status === "active";
+              reloaded.push({ id, ok, status: record?.status, ...(ok ? {} : { error: String(record?.error ?? "插件未在运行") }) });
+            } catch (error) {
+              reloaded.push({ id, ok: false, error: String((error as Error)?.message ?? error).slice(0, 300) });
+            }
+          }
+          if (!reloaded.length) reloaded = undefined;
+        }
+        return send(200, { ...view(saved), ...(reloaded ? { reloaded } : {}) });
       }
       const icon = /^\/api\/market-icons\/([a-f0-9]{64})\.png$/.exec(pathname);
       if (icon && req.method === "GET") {
