@@ -18,7 +18,7 @@ function dialogBody(data, plugins) {
     return `<div class="plugin-timeout-item">
       <div class="plugin-timeout-name"><strong>${e(plugin.name || plugin.id)}</strong><code>${e(plugin.id)}</code></div>
       <input type="number" min="${bounds.min}" max="${bounds.max}" step="1000" data-plugin-timeout="${e(plugin.id)}"
-        value="${own === undefined ? "" : e(own)}" placeholder="跟随全局（${e(callTimeoutMs)}）" aria-label="${e(label)}">
+        value="${own === undefined ? "" : e(own)}" placeholder="跟随全局" title="留空 = 跟随全局（${e(callTimeoutMs)} 毫秒）" aria-label="${e(label)}">
       <button type="button" class="btn small" data-plugin-timeout-save="${e(plugin.id)}">保存并重载</button>
     </div>`;
   }).join("");
