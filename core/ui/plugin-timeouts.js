@@ -28,9 +28,13 @@ function dialogBody(data, plugins) {
       min="${e(bounds.min)}" max="${e(bounds.max)}" step="1" value="${e(callTimeoutMs)}"></label>
     <div class="plugin-timeout-row"><button type="button" class="btn small primary" id="plugin-timeout-global-save">保存</button>
       <small class="hint">当前全局值为 ${e(data.activeGlobalMs)} 毫秒，保存后需重启宿主才生效。</small></div>
-    <h3>单个插件</h3>
+    <div class="plugin-timeout-filter">
+      <h3>单个插件</h3>
+      <input type="search" id="plugin-timeout-search" placeholder="搜索插件名或 id" aria-label="搜索插件（按名称或 id 过滤）" autocomplete="off">
+    </div>
     <p class="hint">留空跟随当前全局值。运行中的插件保存后会重载，子插件和依赖它的插件可能短暂中断。未运行的插件下次启动时生效。</p>
     <div class="plugin-timeout-list">${rows || '<p class="hint">没有已安装的扩展插件。</p>'}</div>
+    <p id="plugin-timeout-nomatch" class="hint" hidden>没有匹配的插件。</p>
     <p id="plugin-timeout-status" class="hint" role="status"></p>
   </div>`;
 }
@@ -61,7 +65,22 @@ async function openDialog(app) {
     note.classList.toggle("error", error);
   };
   const panel = note.closest(".plugin-timeouts");
-  const controls = panel.querySelectorAll("input,button");
+  const controls = [...panel.querySelectorAll("input,button")].filter(el => el.id !== "plugin-timeout-search");
+  const search = panel.querySelector("#plugin-timeout-search");
+  const items = [...panel.querySelectorAll(".plugin-timeout-item")];
+  const noMatch = panel.querySelector("#plugin-timeout-nomatch");
+  const applyFilter = () => {
+    const q = search ? search.value.trim().toLowerCase() : "";
+    let shown = 0;
+    for (const item of items) {
+      const name = item.querySelector(".plugin-timeout-name");
+      const hit = !q || (name ? name.textContent : "").toLowerCase().includes(q);
+      item.hidden = !hit;
+      if (hit) shown++;
+    }
+    if (noMatch) noMatch.hidden = !(items.length > 0 && shown === 0);
+  };
+  if (search) search.addEventListener("input", applyFilter);
   const save = async (input, plugin) => {
     if (app.dialogBusy) return;
     const value = plugin && !input.value && !input.validity.badInput ? null : input.valueAsNumber;
