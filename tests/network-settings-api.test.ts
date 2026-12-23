@@ -416,3 +416,58 @@ test("直连回退开关默认关闭，单独保存即时生效，旧配置不�
   await network({ revision: off.revision, direct_fallback: "yes" }, 400);
   assert.equal((await network()).settings.direct_fallback, false);
 });
+
+test("配置在运行期间被外部改为关闭后，控制台保存关闭会真正关掉回退直连", async t => {
+  const root = await temporaryDirectory("whale-direct-fallback-external-");
+  const file = join(root, "config/config.json");
+  let app: any;
+  t.after(async () => {
+    await app?.close();
+    configureNetworkProxy(undefined, {});
+    configureDownloadSources({ download_mode: "github" });
+  });
+  const setup = await bootWithNetwork(root, { enabled: true, url: "http://127.0.0.1:9", download_mode: "github", direct_fallback: true });
+  app = setup.app;
+  const { network } = setup;
+  const first = await network();
+  assert.equal(first.effective.directFallback, true);
+
+  // 观察实际请求走向：带分发器的算走代理，没有分发器的是直连。只在这两次调用期间替换 fetch。
+  const calls: { url: string; direct: boolean }[] = [];
+  const original = globalThis.fetch;
+  const withMock = async <T>(fn: () => Promise<T>): Promise<T> => {
+    calls.length = 0;
+    globalThis.fetch = (async (input: any, init: any) => {
+      calls.push({ url: String(input), direct: init?.dispatcher === undefined });
+      if (init?.dispatcher) {
+        const error = new TypeError("fetch failed");
+        (error as any).cause = { code: "ECONNREFUSED" };
+        throw error;
+      }
+      return new Response("ok");
+    }) as typeof fetch;
+    try { return await fn(); } finally { globalThis.fetch = original; }
+  };
+  const { networkFetch } = await import("../core/network-proxy.ts");
+  const url = "https://public.example/pkg.tgz";
+
+  // 保存前：运行值仍是「开」，代理拒连后确实直连了一次
+  assert.equal(await withMock(async () => (await networkFetch(url, {}, "public-download")).text()), "ok");
+  assert.deepEqual(calls, [{ url, direct: false }, { url, direct: true }]);
+
+  // 运行期间外部把盘上的开关改成关闭；控制台重新打开看到的是关闭，再点保存。
+  const disk = JSON.parse(await readFile(file, "utf8"));
+  disk.network.direct_fallback = false;
+  await writeFile(file, JSON.stringify(disk));
+  const seen = await network();
+  assert.equal(seen.settings.direct_fallback, false);
+  assert.equal(seen.effective.directFallback, true); // 保存前：盘上已关，运行中的仍是旧值
+  const saved = await network({ revision: seen.revision, direct_fallback: false });
+  assert.equal(saved.settings.direct_fallback, false);
+  assert.equal(saved.effective.directFallback, false);
+  assert.equal(JSON.parse(await readFile(file, "utf8")).network.direct_fallback, false);
+
+  // 保存后：同样一次公开下载只试了代理，没有再直连
+  await assert.rejects(() => withMock(() => networkFetch(url, {}, "public-download")));
+  assert.deepEqual(calls, [{ url, direct: false }]);
+});

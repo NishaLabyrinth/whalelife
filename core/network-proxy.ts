@@ -75,27 +75,44 @@ export function bypassProxy(hostname: string, port: string, rules: readonly stri
 const envURL = (env: NodeJS.ProcessEnv) => normalizeProxyURL(env.HTTPS_PROXY ?? env.https_proxy ?? env.HTTP_PROXY ?? env.http_proxy);
 const envNoProxy = (env: NodeJS.ProcessEnv) => env.NO_PROXY ?? env.no_proxy;
 
-interface ProxyPlan { state?: { url: string; source: "settings" | "env"; noProxy: string[]; directFallback: boolean }; agent?: ProxyAgent }
+interface ProxyState { url: string; source: "settings" | "env"; noProxy: string[]; directFallback: boolean }
+interface ProxyPlan { state?: ProxyState; agent?: ProxyAgent }
 
 export const proxyAddressError = "代理地址仅支持 HTTP 主机及端口，不可包含凭据、路径、查询参数或片段";
 const missingAddress = () => Error("请填写有效的 HTTP 代理地址，例如 http://127.0.0.1:7890（留空则使用环境变量 HTTPS_PROXY / HTTP_PROXY）");
 
-/** 计算一份设置对应的代理：开关关闭时直接返回空计划，不读取环境变量。 */
-function planNetworkProxy(settings: NetworkProxySettings | undefined, env: NodeJS.ProcessEnv): ProxyPlan {
-  if (settings?.enabled !== true) return {};
+/** 计算一份设置解析出的代理状态：开关关闭时返回空，不读取环境变量；不建连接，可与运行值比较。 */
+function planProxyState(settings: NetworkProxySettings | undefined, env: NodeJS.ProcessEnv): ProxyState | undefined {
+  if (settings?.enabled !== true) return undefined;
   const raw = typeof settings.url === "string" ? settings.url.trim() : "";
   const configured = normalizeProxyURL(raw);
   if (raw && !configured) throw Error(proxyAddressError);
   // 地址留空时使用环境变量；这是用户显式打开开关后的选择。
   const chosen = configured || envURL(env);
   if (!chosen) throw missingAddress();
-  return {
-    state: { url: chosen, source: configured ? "settings" : "env",
-      noProxy: parseNoProxy(configured ? settings.no_proxy : envNoProxy(env)),
-      // 独立的回退开关：只有用户显式打开，公开下载才被允许在代理连不上时改直连一次。
-      directFallback: settings.direct_fallback === true },
-    agent: new ProxyAgent({ uri: chosen, proxyTunnel: true }),
-  };
+  return { url: chosen, source: configured ? "settings" : "env",
+    noProxy: parseNoProxy(configured ? settings.no_proxy : envNoProxy(env)),
+    // 独立的回退开关：只有用户显式打开，公开下载才被允许在代理连不上时改直连一次。
+    directFallback: settings.direct_fallback === true };
+}
+
+/** 计算一份设置对应的代理：开关关闭时直接返回空计划，不读取环境变量。 */
+function planNetworkProxy(settings: NetworkProxySettings | undefined, env: NodeJS.ProcessEnv): ProxyPlan {
+  const next = planProxyState(settings, env);
+  if (!next) return {};
+  return { state: next, agent: new ProxyAgent({ uri: next.url, proxyTunnel: true }) };
+}
+
+/** 这份设置能否成立（解析得出来），以及是否与当前运行值不同——用于保存时判断要不要重建分发器：
+ *  磁盘上的值与输入一致时，运行值仍可能不同（配置在进程运行期间被外部改过，之后控制台又保存了同样的值）。
+ *  解析不出来的设置不算「需要应用」，交给调用方原来的校验去报错。 */
+export function networkProxyNeedsApply(settings: NetworkProxySettings | undefined, env: NodeJS.ProcessEnv = process.env): boolean {
+  let next: ProxyState | undefined;
+  try { next = planProxyState(settings, env); } catch { return false; }
+  if (!next) return state !== undefined;
+  return !(state !== undefined && state.url === next.url && state.source === next.source &&
+    state.directFallback === next.directFallback && state.noProxy.length === next.noProxy.length &&
+    state.noProxy.every((rule, index) => rule === next.noProxy[index]));
 }
 
 /** 试建代理并立即释放；保存设置前调用，创建失败直接抛出。 */

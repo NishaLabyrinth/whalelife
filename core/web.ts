@@ -27,7 +27,7 @@ import { officialUpdateEntries, readOfficialUpdateEntries } from "./official-upd
 import { HostUpdates } from "./host-updates.ts";
 import { CacheDiagnostics } from "./cache-diagnostics.ts";
 import { ConsoleAccess } from "./console-access.ts";
-import { configureNetworkProxy, networkFetch, normalizeProxyURL, proxyAddressError, summary as networkProxySummary, testProxyConnection, validateNetworkProxy } from "./network-proxy.ts";
+import { configureNetworkProxy, networkFetch, networkProxyNeedsApply, normalizeProxyURL, proxyAddressError, summary as networkProxySummary, testProxyConnection, validateNetworkProxy } from "./network-proxy.ts";
 import { configureDownloadSources, normalizeDownloadSettings } from "./download-sources.ts";
 import { marketAsset, marketMetadata } from "./market-download.ts";
 
@@ -387,7 +387,10 @@ export async function startWeb(config: any, services: any, runtime: any) {
           direct_fallback: input.direct_fallback === undefined ? settings.direct_fallback === true : input.direct_fallback, ...downloads };
         const proxyChanged = candidate.enabled !== settings.enabled || url !== settings.url || noProxy !== settings.no_proxy ||
           candidate.direct_fallback !== (settings.direct_fallback === true);
-        if (proxyChanged) {
+        // 磁盘值与输入一致，运行值仍可能不是这一份（配置在进程运行期间被外部改过，之后在控制台保存了同样的值）。
+        // 这时也得重建分发器，否则接口回 200、页面显示已保存，实际请求仍按旧的开关走。
+        const applyProxy = proxyChanged || networkProxyNeedsApply(candidate, process.env);
+        if (applyProxy) {
           if (url && !normalizeProxyURL(url) && (url !== settings.url || candidate.enabled))
             return send(400, { error: proxyAddressError });
           try { validateNetworkProxy(candidate, process.env); }
@@ -395,7 +398,7 @@ export async function startWeb(config: any, services: any, runtime: any) {
         }
         const saved = await services.modelConfig.setNetworkSettings(revision, candidate);
         // 只改下载源时不要重建代理，避免中断已在途的请求。
-        if (proxyChanged) configureNetworkProxy(saved.settings, process.env);
+        if (applyProxy) configureNetworkProxy(saved.settings, process.env);
         configureDownloadSources(saved.settings);
         return send(200, { revision: saved.revision, ...view(saved.settings) });
       }
