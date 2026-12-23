@@ -1179,12 +1179,18 @@ input.pref-toggle[type="checkbox"] {
 .plugin-timeout-name { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .plugin-timeout-name strong { line-height: 1.35; overflow-wrap: anywhere; }
 .plugin-timeout-name code { font-size: 10px; color: var(--muted); overflow-wrap: anywhere; }
+.plugin-timeout-live { overflow-wrap: anywhere; }
+.plugin-timeout-live:empty { display: none; }
 .plugin-timeout-item input { width: 100%; min-width: 0; padding: 8px 10px; }
 .plugin-timeout-item .btn { white-space: nowrap; width: 100%; }
 @media (max-width: 520px) {
   .plugin-timeout-item { grid-template-columns: minmax(0, 1fr) 96px 92px; }
   .plugin-timeout-filter { flex-wrap: wrap; }
   #plugin-timeout-search { flex: 1 1 100%; }
+}
+@media (max-width: 420px) {
+  .plugin-timeout-item { grid-template-columns: minmax(0, 1fr) 96px; gap: 5px 10px; }
+  .plugin-timeout-name { grid-column: 1 / -1; }
 }
 #plugin-timeout-status { min-height: 1.4em; margin-top: 10px; }
 #plugin-timeout-status.error { color: #be4c60; }

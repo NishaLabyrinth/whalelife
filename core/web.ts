@@ -65,6 +65,8 @@ export async function startWeb(config: any, services: any, runtime: any) {
   const official = new OfficialPlugins(runtime);
   const cacheDiagnostics = new CacheDiagnostics(services.modelConfig, services.executionArchive?.root);
   const lifetime = new AbortController();
+  // 同一宿主的下一笔超时设置必须等到上一笔完成重载，避免在进程切换时跳过新值。
+  let timeoutWrites = Promise.resolve();
   let lastCommunityReviews: ReviewedCommunityEntry[] | undefined;
   // 本轮输入信箱：本轮还在跑时网页端可以往里塞话，等下一次请求模型前生效。
   // 按「轮」存，不按会话：两个窗口同时跑同一会话时，A 的补充不会落进 B 的回合。
@@ -450,27 +452,31 @@ export async function startWeb(config: any, services: any, runtime: any) {
         }
         if (patch.callTimeoutMs === undefined && patch.overrides === undefined)
           return send(400, { error: "没有要保存的插件运行设置。" });
-        const saved = await services.modelConfig.setPluginRuntimeSettings(current.revision, patch);
-        // 单插件覆盖马上交给运行时（对该插件 reload 后生效）；全局值要重启宿主才生效，这里不动。
-        if (patch.overrides !== undefined) runtime?.setPluginCallTimeouts?.(saved.callTimeouts);
-        // 重载与这次保存在同一个请求里完成：顺序跟着保存走，迟到的成功回执不会再触发一次重载。
-        let reloaded: { id: string; ok: boolean; status?: string; error?: string }[] | undefined;
-        if (input.reload === true && patch.overrides !== undefined && typeof runtime?.action === "function") {
-          const statuses = new Map(runtime.list().map((p: { id: string; status?: string }) => [p.id, p.status]));
-          reloaded = [];
-          for (const id of Object.keys(patch.overrides)) {
-            if (statuses.get(id) !== "active") continue;
-            try {
-              const record = await runtime.action(id, "reload");
-              const ok = record?.status === "active";
-              reloaded.push({ id, ok, status: record?.status, ...(ok ? {} : { error: String(record?.error ?? "插件未在运行") }) });
-            } catch (error) {
-              reloaded.push({ id, ok: false, error: String((error as Error)?.message ?? error).slice(0, 300) });
+        const write = timeoutWrites.then(async () => {
+          const saved = await services.modelConfig.setPluginRuntimeSettings(current.revision, patch);
+          // 单插件覆盖马上交给运行时（对该插件 reload 后生效）；全局值要重启宿主才生效，这里不动。
+          if (patch.overrides !== undefined) runtime?.setPluginCallTimeouts?.(saved.callTimeouts);
+          let reloaded: { id: string; ok: boolean; status?: string; error?: string }[] | undefined;
+          if (input.reload === true && patch.overrides !== undefined && typeof runtime?.action === "function") {
+            const statuses = new Map(runtime.list().map((p: { id: string; status?: string }) => [p.id, p.status]));
+            reloaded = [];
+            for (const id of Object.keys(patch.overrides)) {
+              if (statuses.get(id) !== "active") continue;
+              try {
+                const record = await runtime.action(id, "reload", { onlyIfActive: true });
+                if (!record) continue;
+                const ok = record?.status === "active";
+                reloaded.push({ id, ok, status: record?.status, ...(ok ? {} : { error: String(record?.error ?? "插件未在运行") }) });
+              } catch (error) {
+                reloaded.push({ id, ok: false, error: String((error as Error)?.message ?? error).slice(0, 300) });
+              }
             }
+            if (!reloaded.length) reloaded = undefined;
           }
-          if (!reloaded.length) reloaded = undefined;
-        }
-        return send(200, { ...view(saved), ...(reloaded ? { reloaded } : {}) });
+          return { ...view(saved), ...(reloaded ? { reloaded } : {}) };
+        });
+        timeoutWrites = write.then(() => {}, () => {});
+        return send(200, await write);
       }
       const icon = /^\/api\/market-icons\/([a-f0-9]{64})\.png$/.exec(pathname);
       if (icon && req.method === "GET") {

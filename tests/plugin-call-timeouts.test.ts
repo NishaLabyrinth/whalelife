@@ -82,6 +82,14 @@ test("单个插件的调用时长覆盖：重载后插件进程与宿主等待�
   assert.equal(runtime.activeCallTimeouts()["slow-call"], 800);
   assert.equal(runtime.records.get("constructor"), witness);
   assert.equal(witness.status, "active");
+  const stop = runtime.action("slow-call", "stop");
+  const queued = runtime.action("slow-call", "reload", { onlyIfActive: true });
+  await stop;
+  const stopped = runtime.records.get("slow-call");
+  assert.equal(await queued, undefined);
+  assert.equal(runtime.records.get("slow-call"), stopped);
+  assert.equal(stopped.status, "stopped");
+  assert.equal(runtime.pluginState.enabled("slow-call"), false);
 });
 
 test("插件调用时长写进 config.json：全局与单插件覆盖各自合并、默认不落盘", async () => {
@@ -129,7 +137,7 @@ test("插件调用时长写进 config.json：全局与单插件覆盖各自合�
   await assert.rejects(manager.setPluginRuntimeSettings(cleared.revision, { overrides: { "voice-gsv": 9 } }), /无效/);
 });
 
-test("控制台读写插件调用时长：全局保存不改运行时，单插件覆盖交给运行时", async () => {
+test("控制台读写插件调用时长：全局保存不改运行时，单插件覆盖交给运行时", { timeout: 15000 }, async () => {
   const logger = new Logger(await temporaryDirectory("whale-plugin-runtime-api-"));
   const store = {
     revision: "rev-1",
@@ -151,9 +159,14 @@ test("控制台读写插件调用时长：全局保存不改运行时，单插�
   };
   const applied: any[] = [];
   const reloads: string[] = [];
+  let hold: Promise<void> | undefined;
+  let signalEntered!: () => void;
+  const entered = new Promise<void>(resolve => { signalEntered = resolve; });
   const runtime = { list: () => [{ id: "voice-gsv", status: "stopped" }, { id: "sample", status: "active" }, { id: "web", builtin: true }],
     setPluginCallTimeouts(map: Record<string, number>) { applied.push(map); },
-    async action(id: string, action: string) { reloads.push(id + ":" + action); return { id, status: "active" }; } };
+    async action(id: string, action: string) { reloads.push(id + ":" + action);
+      if (hold) { signalEntered(); await hold; }
+      return { id, status: "active" }; } };
   const config = {
     web: { host: "127.0.0.1", port: 0, password: "test-password" },
     providers: [],
@@ -228,7 +241,26 @@ test("控制台读写插件调用时长：全局保存不改运行时，单插�
     // reload 不是布尔值：拒绝。
     assert.equal((await json("/api/plugin-runtime", { revision: reloaded.value.revision, overrides: { "sample": 1234 }, reload: "yes" })).status, 400);
     assert.equal((await json("/api/plugin-runtime", { revision: reloaded.value.revision, callTimeoutMs: 700000, reload: true })).status, 200);
-    assert.equal(reloads.length, 1, "全局保存不带 reload 时不触发重载");
+    assert.equal(reloads.length, 1, "全局保存不触发重载");
+    let release!: () => void;
+    hold = new Promise<void>(resolve => { release = resolve; });
+    const save = (revision: string, sample: number) =>
+      json("/api/plugin-runtime", { revision, overrides: { sample }, reload: true });
+    const a = save(store.revision, 4300);
+    await entered;
+    const intermediate = await json("/api/plugin-runtime");
+    const b = save(intermediate.value.revision, 6300);
+    try {
+      await new Promise(resolve => setTimeout(resolve, 80));
+      assert.equal(store.callTimeouts.sample, 4300, "第一笔重载完成前不能提交下一笔");
+      assert.equal(applied.at(-1).sample, 4300);
+    } finally { release(); }
+    assert.equal((await a).status, 200);
+    assert.equal((await b).status, 200);
+    assert.equal(applied.at(-1).sample, 6300);
+    assert.deepEqual(reloads.slice(1), ["sample:reload", "sample:reload"]);
+    assert.equal((await save(intermediate.value.revision, 7300)).status, 409);
+    assert.equal(reloads.length, 3);
   } finally {
     await app.close?.();
   }
@@ -238,6 +270,65 @@ test("插件管理页头有「调用超时」入口", () => {
   const markup = views.renderPlugins({ state: { status: { plugins: [], pluginPages: [] } } });
   assert.match(markup, /id="plugin-timeouts-open"/);
   assert.match(markup, /调用超时/);
+});
+
+test("迟到回执按复读的进程值展示，保留其他草稿，复读失败或缺少重载结果不报成功重载", async t => {
+  const ui = await import(new URL("../core/ui/plugin-timeouts.js", import.meta.url).href);
+  const open: any = {}, globalField = { value: "600000", defaultValue: "600000", validity: {} };
+  const rows = ["sample", "other"].map(id => {
+    const input: any = { value: "", defaultValue: "", validity: { valid: true }, dataset: { pluginTimeout: id } };
+    const button: any = { dataset: { pluginTimeoutSave: id } };
+    const live = { textContent: "" };
+    const row = { input, button, live, querySelector: (s: string) => s === "button" ? button : s === "input" ? input : live };
+    input.closest = button.closest = () => row;
+    return row;
+  });
+  const panel = {
+    querySelector: (s: string) => s === "#plugin-timeout-global" ? globalField : s === "#plugin-timeout-global-save" ? {} : null,
+    querySelectorAll: (s: string) => s === ".plugin-timeout-item" ? rows : rows.map(row => row.button),
+  };
+  const note = { textContent: "", closest: () => panel, classList: { toggle() {} } };
+  const app = { content: { querySelector: () => open }, dialog() {},
+    state: { status: { plugins: rows.map(row => ({ id: row.input.dataset.pluginTimeout, status: "active" })) } } };
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "document");
+  t.after(() => {
+    if (previous) Object.defineProperty(globalThis, "document", previous);
+    else Reflect.deleteProperty(globalThis, "document");
+  });
+  Object.defineProperty(globalThis, "document", { configurable: true, value: {
+    getElementById: (id: string) => id === "plugin-timeout-status" ? note : null,
+  } });
+  const initial = { revision: "1", callTimeoutMs: 600000, activeGlobalMs: 600000, defaultCallTimeoutMs: 600000,
+    callTimeouts: {}, activeCallTimeouts: { sample: 600000 }, bounds: { min: 50, max: 3600000 } };
+  const saved = { ...initial, revision: "2", callTimeouts: { sample: 4300 } };
+  const fresh = { ...initial, revision: "3", callTimeouts: { sample: 6300 }, activeCallTimeouts: { sample: 5300 } };
+  const responses = [initial, saved, fresh, { ...saved, revision: "4" }];
+  const posts: any[] = [];
+  t.mock.method(globalThis, "fetch", async (path: string, init: RequestInit) => {
+    assert.equal(path, "/api/plugin-runtime");
+    if (init.body) posts.push(JSON.parse(String(init.body)));
+    if (!responses.length) throw Error("offline");
+    return Response.json(responses.shift());
+  });
+  ui.bindPluginTimeouts(app);
+  await open.onclick();
+  const [sample, other] = rows;
+  other.input.value = "5900";
+  sample.input.value = "4300";
+  sample.input.valueAsNumber = 4300;
+  await sample.button.onclick();
+  assert.deepEqual(posts, [{ revision: "1", overrides: { sample: 4300 }, reload: true }]);
+  assert.equal(sample.input.value, "6300");
+  assert.equal(other.input.value, "5900");
+  assert.match(note.textContent, /当前配置 6300.*当前生效 5300.*需重载/);
+  assert.doesNotMatch(note.textContent, /已保存并重载/);
+  assert.match(sample.live.textContent, /5300/);
+  sample.input.valueAsNumber = 6300;
+  await sample.button.onclick();
+  assert.equal(posts[1].revision, "3");
+  assert.match(note.textContent, /已保存.*未能确认/);
+  assert.doesNotMatch(sample.input.title, /5300/);
+  assert.equal(sample.button.disabled, false);
 });
 
 test("同版本并发写只有一笔生效，替换磁盘文件失败不会发布新值或阻塞下次保存", async t => {

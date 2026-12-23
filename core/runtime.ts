@@ -650,7 +650,7 @@ export class Runtime {
     })();
     return record.stopping;
   }
-  async action(id: string, action: string) {
+  async action(id: string, action: string, options?: { onlyIfActive?: boolean }) {
     this.packageSignal.throwIfAborted();
     return this.serial(async () => {
       if (this.closing) throw Error("核心正在关闭");
@@ -660,6 +660,9 @@ export class Runtime {
       if (record?.manifest.builtin) throw Error("内置插件不可管理");
       if (!["stop", "start", "reload"].includes(action)) throw Error("操作无效");
       await this.pluginState.load();
+      // 排队时看到的活动状态可能已被先执行的停用操作改变。
+      if (action === "reload" && options?.onlyIfActive &&
+          (record.status !== "active" || !this.pluginState.enabled(id))) return;
       if (action === "stop") {
         await this.pluginState.setEnabled(id, false);
         return this.stop(id);

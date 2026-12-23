@@ -9,20 +9,31 @@ export function pluginTimeoutsButton() {
   return `<button type="button" class="btn small" id="plugin-timeouts-open" title="高级设置：插件调用时长（超时会切割该插件）">${icon("bolt")}调用超时（高级）</button>`;
 }
 
+function timeoutInfo(data, id) {
+  const own = Object.hasOwn(data.callTimeouts, id) ? data.callTimeouts[id] : undefined;
+  const live = Object.hasOwn(data.activeCallTimeouts ?? {}, id) ? data.activeCallTimeouts[id] : undefined;
+  const tip = `留空跟随当前全局值（${data.activeGlobalMs} 毫秒）` +
+    (live === undefined ? "" : `，运行中的进程按 ${live} 毫秒`);
+  const pending = live !== undefined && live !== (own ?? data.activeGlobalMs);
+  return { own, live, tip, pending };
+}
+
+function willReload(data, plugin) {
+  return data.activeCallTimeouts ? Object.hasOwn(data.activeCallTimeouts, plugin.id) : plugin.status === "active";
+}
+
 function dialogBody(data, plugins) {
-  const { callTimeoutMs, callTimeouts, bounds, defaultCallTimeoutMs } = data;
+  const { callTimeoutMs, bounds, defaultCallTimeoutMs } = data;
   const minutes = Math.round(defaultCallTimeoutMs / 60000);
-  const active = data.activeCallTimeouts && typeof data.activeCallTimeouts === "object" ? data.activeCallTimeouts : {};
   const rows = plugins.map((plugin) => {
-    const own = Object.hasOwn(callTimeouts, plugin.id) ? callTimeouts[plugin.id] : undefined;
+    const { own, live, tip, pending } = timeoutInfo(data, plugin.id);
     const label = `${plugin.name || plugin.id} 的调用时长（毫秒）`;
-    const live = Object.hasOwn(active, plugin.id) ? active[plugin.id] : undefined;
-    const tip = `留空跟随当前全局值（${data.activeGlobalMs} 毫秒）` + (live === undefined ? "" : `；运行中的进程按 ${live} 毫秒`);
     return `<div class="plugin-timeout-item">
-      <div class="plugin-timeout-name"><strong>${e(plugin.name || plugin.id)}</strong><code>${e(plugin.id)}</code></div>
+      <div class="plugin-timeout-name"><strong>${e(plugin.name || plugin.id)}</strong><code>${e(plugin.id)}</code>
+        <small class="plugin-timeout-live">${pending ? `运行中 ${e(live)} 毫秒，待重载` : ""}</small></div>
       <input type="number" min="${bounds.min}" max="${bounds.max}" step="1" data-plugin-timeout="${e(plugin.id)}"
         value="${own === undefined ? "" : e(own)}" placeholder="跟随全局" title="${e(tip)}" aria-label="${e(label)}">
-      <button type="button" class="btn small" data-plugin-timeout-save="${e(plugin.id)}">${plugin.status === "active" ? "保存并重载" : "仅保存"}</button>
+      <button type="button" class="btn small" data-plugin-timeout-save="${e(plugin.id)}">${willReload(data, plugin) ? "保存并重载" : "仅保存"}</button>
     </div>`;
   }).join("");
   return `<div class="plugin-timeouts">
@@ -82,7 +93,8 @@ async function openDialog(app) {
     let shown = 0;
     for (const item of items) {
       const name = item.querySelector(".plugin-timeout-name");
-      const hit = !q || (name ? name.textContent : "").toLowerCase().includes(q);
+      const hit = !q || [name.querySelector("strong"), name.querySelector("code")]
+        .some(el => el.textContent.toLowerCase().includes(q));
       item.hidden = !hit;
       if (hit) shown++;
     }
@@ -101,30 +113,51 @@ async function openDialog(app) {
     try {
       // 单插件保存时由服务端在同一次请求里完成重载：重载跟着这次保存的先后顺序走，
       // 迟到的成功回执不会再对更新的进程触发一次重载。
-      const patch = plugin ? { overrides: { [plugin.id]: value }, reload: true } : { callTimeoutMs: value };
+      const patch = plugin ? { overrides: { [plugin.id]: value }, reload: willReload(data, plugin) } : { callTimeoutMs: value };
       const saved = await api("/api/plugin-runtime", { revision, ...patch });
       revision = saved.revision;
       persisted = true;
+      input.defaultValue = input.value;
       if (!plugin) return say("全局调用时长已保存，重启宿主后生效。");
       const { id } = plugin;
-      if (plugin.status !== "active") return say(`${id} 已保存，下次启动时生效。`);
-      const result = (saved.reloaded || []).find(item => item.id === id);
-      // 这份回执可能迟到：再读一次当前设置，按现在真正生效的值说，不把旧回执里的数值当当前值。
-      let fresh = saved;
-      try {
-        fresh = await api("/api/plugin-runtime");
-        revision = fresh.revision;
-      } catch { /* 读不到当前设置就按回执显示 */ }
-      const overrides = fresh.callTimeouts && typeof fresh.callTimeouts === "object" ? fresh.callTimeouts : {};
-      const current = Object.hasOwn(overrides, id) ? overrides[id] : (fresh.activeGlobalMs ?? fresh.callTimeoutMs);
-      try { await app.refreshStatus?.(); } catch { /* 状态刷新失败不影响保存结果 */ }
-      if (result && !result.ok)
-        return say(`${id} 设置已保存，重载后插件未在运行：${result.error || "请检查插件状态。"}`, true);
-      if (fresh.revision !== saved.revision)
-        return say(`已保存并重载 ${id}（${value ?? saved.activeGlobalMs} 毫秒）；随后其他页面又改成了 ${current} 毫秒，现在按 ${current} 毫秒生效。`);
-      say(`已保存并重载 ${id}，当前生效 ${current} 毫秒。`);
+      const result = saved.reloaded?.find(item => item.id === id);
+      const outcome = result?.ok ? "已保存并重载" : result ? "已保存，重载失败" :
+        patch.reload ? "已保存，未确认重载" : "已保存";
+      try { await app.refreshStatus?.(); } catch { /* 以下以运行时接口为准 */ }
+      const fresh = await api("/api/plugin-runtime");
+      data = fresh;
+      // 只更新未编辑的字段。草稿对应的磁盘值也变了时，保留旧版本检查，禁止覆盖别人的修改。
+      let conflict = false;
+      const sync = (field, next) => {
+        const text = String(next ?? "");
+        if (field.value === field.defaultValue && !field.validity.badInput) {
+          field.value = field.defaultValue = text;
+        } else if (text !== field.defaultValue) conflict = true;
+      };
+      sync(panel.querySelector("#plugin-timeout-global"), fresh.callTimeoutMs);
+      for (const item of items) {
+        const field = item.querySelector("input");
+        const info = timeoutInfo(fresh, field.dataset.pluginTimeout);
+        sync(field, info.own);
+        field.title = info.tip;
+        if (fresh.activeCallTimeouts)
+          item.querySelector("button").textContent = info.live === undefined ? "仅保存" : "保存并重载";
+        item.querySelector(".plugin-timeout-live").textContent = info.pending ? `运行中 ${info.live} 毫秒，待重载` : "";
+      }
+      if (!conflict) revision = fresh.revision;
+      const { own, live, pending } = timeoutInfo(fresh, id);
+      const changed = fresh.revision !== saved.revision ? "，之后设置又有更新" : "";
+      const actual = live === undefined ? "未检测到运行值，下次启动时生效" :
+        `当前生效 ${live} 毫秒${pending ? "，需重载" : ""}`;
+      const warning = conflict ? "。其他草稿对应的设置也已变化，请保留草稿并重开窗口核对。" : "";
+      say(`${id} ${outcome}${changed}。当前配置 ${own ?? fresh.activeGlobalMs} 毫秒，${actual}${warning}` +
+        (result?.error ? "。本次重载错误：" + result.error : ""), conflict || pending || result?.ok === false);
     } catch (error) {
-      if (persisted) say("设置已保存，未能确认重载结果。" + error.message, true);
+      if (plugin) {
+        input.title = "请重新打开窗口确认当前运行值";
+        input.closest(".plugin-timeout-item").querySelector(".plugin-timeout-live").textContent = "运行值待确认";
+      }
+      if (persisted) say("设置已保存，未能确认最新配置和运行值，请重开窗口核对。" + error.message, true);
       else if (error.status === 409) say("设置已变化，本次未保存。请关闭并重新打开调用超时窗口。", true);
       else say(error.message, true);
     } finally {
