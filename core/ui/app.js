@@ -2356,7 +2356,7 @@ function installImageZoom() {
   box.onclick = close;
   document.addEventListener("keydown", (evt) => { if (evt.key === "Escape") close(); });
   document.addEventListener("click", (evt) => {
-    const img = evt.target.closest && evt.target.closest(".bubble img, .messages img");
+    const img = evt.target.closest && evt.target.closest(".bubble img, .messages img, .pending-image img");
     if (!img || !img.src) return;
     evt.preventDefault();
     box.querySelector("img").src = img.src;
