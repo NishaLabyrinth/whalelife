@@ -47,6 +47,12 @@ async function openDialog(app) {
     .slice()
     .sort((a, b) => String(a.id).localeCompare(String(b.id)));
   app.dialog("插件调用超时", dialogBody(data, plugins), null);
+  const dlg = document.getElementById("dialog");
+  if (dlg) {
+    applyGeom(dlg);
+    clampIntoView(dlg);
+    setupFloating(dlg);
+  }
   const note = document.getElementById("plugin-timeout-status");
   if (!note) return;
   let revision = data.revision;
@@ -104,4 +110,124 @@ export function bindPluginTimeouts(app) {
     open.disabled = true;
     try { await openDialog(app); } finally { open.disabled = false; }
   };
+}
+
+const GEOM_KEY = "wl.pluginTimeouts.geom";
+
+function clampNum(v, lo, hi) {
+  return Math.min(Math.max(v, lo), hi);
+}
+
+function loadGeom() {
+  try {
+    const raw = localStorage.getItem(GEOM_KEY);
+    if (!raw) return null;
+    const g = JSON.parse(raw);
+    return g && typeof g === "object" ? g : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveGeom(patch) {
+  try {
+    localStorage.setItem(GEOM_KEY, JSON.stringify({ ...(loadGeom() || {}), ...patch }));
+  } catch {
+    /* 记不住就只是不记位置 */
+  }
+}
+
+function applyGeom(dlg) {
+  const g = loadGeom();
+  if (!g) return;
+  const vw = window.innerWidth, vh = window.innerHeight;
+  if (Number.isFinite(g.width)) dlg.style.width = `${clampNum(g.width, Math.min(360, vw - 16), vw - 16)}px`;
+  if (Number.isFinite(g.height)) dlg.style.height = `${clampNum(g.height, Math.min(280, vh - 16), vh - 16)}px`;
+  if (Number.isFinite(g.left) && Number.isFinite(g.top)) {
+    dlg.style.margin = "0";
+    dlg.style.left = `${g.left}px`;
+    dlg.style.top = `${g.top}px`;
+  }
+}
+
+function clampIntoView(dlg) {
+  if (!dlg.style.left && !dlg.style.top) return;
+  const r = dlg.getBoundingClientRect();
+  const vw = window.innerWidth, vh = window.innerHeight;
+  dlg.style.left = `${clampNum(parseFloat(dlg.style.left) || 0, 0, Math.max(0, vw - r.width))}px`;
+  dlg.style.top = `${clampNum(parseFloat(dlg.style.top) || 0, 0, Math.max(0, vh - r.height))}px`;
+}
+
+function setupFloating(dlg) {
+  const head = dlg.querySelector(".dialog-head");
+  const grip = document.createElement("div");
+  grip.className = "plugin-timeout-grip";
+  grip.title = "拖动调整大小";
+  grip.setAttribute("aria-hidden", "true");
+  dlg.append(grip);
+
+  const toFloatingAtRect = () => {
+    const r = dlg.getBoundingClientRect();
+    dlg.style.margin = "0";
+    dlg.style.left = `${r.left}px`;
+    dlg.style.top = `${r.top}px`;
+    if (!dlg.style.width) dlg.style.width = `${r.width}px`;
+    return r;
+  };
+
+  dlg.addEventListener("close", () => {
+    dlg.style.cssText = "";
+    grip.remove();
+  }, { once: true });
+
+  if (head) {
+    head.addEventListener("pointerdown", (ev) => {
+      if (ev.button !== 0 || ev.target.closest("button")) return;
+      ev.preventDefault();
+      const r = toFloatingAtRect();
+      const dx = ev.clientX - r.left, dy = ev.clientY - r.top;
+      head.setPointerCapture(ev.pointerId);
+      const move = (e2) => {
+        const rr = dlg.getBoundingClientRect();
+        dlg.style.left = `${clampNum(e2.clientX - dx, 0, Math.max(0, window.innerWidth - rr.width))}px`;
+        dlg.style.top = `${clampNum(e2.clientY - dy, 0, Math.max(0, window.innerHeight - rr.height))}px`;
+      };
+      const up = () => {
+        head.removeEventListener("pointermove", move);
+        head.removeEventListener("pointerup", up);
+        head.removeEventListener("pointercancel", up);
+        const rr = dlg.getBoundingClientRect();
+        saveGeom({ left: Math.round(rr.left), top: Math.round(rr.top) });
+      };
+      head.addEventListener("pointermove", move);
+      head.addEventListener("pointerup", up);
+      head.addEventListener("pointercancel", up);
+    });
+  }
+
+  grip.addEventListener("pointerdown", (ev) => {
+    if (ev.button !== 0) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    const r = toFloatingAtRect();
+    dlg.style.height = `${r.height}px`;
+    const sx = ev.clientX, sy = ev.clientY;
+    grip.setPointerCapture(ev.pointerId);
+    const move = (e2) => {
+      const maxW = window.innerWidth - r.left - 8;
+      const maxH = window.innerHeight - r.top - 8;
+      dlg.style.width = `${clampNum(r.width + e2.clientX - sx, Math.min(420, maxW), maxW)}px`;
+      dlg.style.height = `${clampNum(r.height + e2.clientY - sy, Math.min(300, maxH), maxH)}px`;
+    };
+    const up = () => {
+      grip.removeEventListener("pointermove", move);
+      grip.removeEventListener("pointerup", up);
+      grip.removeEventListener("pointercancel", up);
+      const rr = dlg.getBoundingClientRect();
+      saveGeom({ left: Math.round(rr.left), top: Math.round(rr.top), width: Math.round(rr.width), height: Math.round(rr.height) });
+    };
+    grip.addEventListener("pointermove", move);
+    grip.addEventListener("pointerup", up);
+    grip.addEventListener("pointercancel", up);
+  });
 }
