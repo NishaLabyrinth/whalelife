@@ -1163,6 +1163,16 @@ input.pref-toggle[type="checkbox"] {
 }
 .store-launch .icon { width: 21px; height: 21px; }
 .plugin-heading-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px; }
+.plugin-timeouts { min-width: min(560px, 76vw); }
+.plugin-timeouts h3 { margin: 18px 0 4px; font-size: 13px; }
+.plugin-timeout-row { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-top: 8px; }
+.plugin-timeout-list { display: grid; gap: 2px; margin-top: 8px; max-height: 42vh; overflow: auto; }
+.plugin-timeout-item { display: grid; grid-template-columns: minmax(120px, 1fr) 150px auto; align-items: center; gap: 10px; padding: 6px 0; border-top: 1px solid var(--line); }
+.plugin-timeout-name { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.plugin-timeout-name code { font-size: 10px; color: var(--muted); overflow-wrap: anywhere; }
+.plugin-timeout-item input { width: 100%; }
+#plugin-timeout-status { min-height: 1.4em; margin-top: 10px; }
+#plugin-timeout-status.error { color: #be4c60; }
 [data-marketplace-toggle][aria-expanded="true"] { color: var(--accent); background: var(--accent-soft); }
 [data-marketplace-count]:empty { display: none; }
 [data-marketplace-count] {

@@ -29,6 +29,7 @@ import { CacheDiagnostics } from "./cache-diagnostics.ts";
 import { ConsoleAccess } from "./console-access.ts";
 import { configureNetworkProxy, networkFetch, normalizeProxyURL, proxyAddressError, summary as networkProxySummary, testProxyConnection, validateNetworkProxy } from "./network-proxy.ts";
 import { configureDownloadSources, normalizeDownloadSettings } from "./download-sources.ts";
+import { callTimeoutBounds, defaultCallTimeoutMs, validCallTimeout, validCallTimeoutId } from "./plugin-process.ts";
 import { marketAsset, marketMetadata } from "./market-download.ts";
 
 const marketFiles = new Map([
@@ -184,6 +185,7 @@ export async function startWeb(config: any, services: any, runtime: any) {
     "host-updates.js",
     "console-access.js",
     "network-settings.js",
+    "plugin-timeouts.js",
     "personas.js",
     "persona-transfer.js",
     "memory.js",
@@ -409,6 +411,41 @@ export async function startWeb(config: any, services: any, runtime: any) {
           ? { enabled: input?.enabled === true, url, no_proxy: noProxy }
           : undefined;
         return send(200, await testProxyConnection("https://github.com", 15_000, candidate));
+      }
+      if (pathname === "/api/plugin-runtime" && (req.method === "GET" || req.method === "POST")) {
+        const current = services.modelConfig.pluginRuntimeSettings();
+        const view = (value: typeof current) => ({ ...value, defaultCallTimeoutMs, bounds: callTimeoutBounds });
+        if (req.method === "GET") return send(200, view(current));
+        if (req.headers["content-type"]?.split(";")[0].trim().toLowerCase() !== "application/json")
+          return send(415, { error: "请使用 JSON 提交插件运行设置。" });
+        const input = await body(req, 8192);
+        if (!input || typeof input !== "object" || Array.isArray(input))
+          return send(400, { error: "插件运行设置格式无效。" });
+        if (input.revision !== current.revision) return send(409, { error: "插件运行设置已变化，请刷新后重新编辑。" });
+        const patch: { callTimeoutMs?: number; overrides?: Record<string, number | null> } = {};
+        if (input.callTimeoutMs !== undefined) {
+          if (!validCallTimeout(input.callTimeoutMs))
+            return send(400, { error: `调用时长须在 ${callTimeoutBounds.min}–${callTimeoutBounds.max} 毫秒之间。` });
+          patch.callTimeoutMs = input.callTimeoutMs;
+        }
+        if (input.overrides !== undefined) {
+          if (!input.overrides || typeof input.overrides !== "object" || Array.isArray(input.overrides))
+            return send(400, { error: "单个插件的调用时长格式无效。" });
+          const overrides: Record<string, number | null> = {};
+          for (const [id, value] of Object.entries(input.overrides)) {
+            if (!validCallTimeoutId(id)) return send(400, { error: "插件 ID 无效：" + id.slice(0, 80) });
+            if (value !== null && !validCallTimeout(value))
+              return send(400, { error: `单个插件的调用时长须在 ${callTimeoutBounds.min}–${callTimeoutBounds.max} 毫秒之间，或留空跟随全局。` });
+            overrides[id] = value as number | null;
+          }
+          patch.overrides = overrides;
+        }
+        if (patch.callTimeoutMs === undefined && patch.overrides === undefined)
+          return send(400, { error: "没有要保存的插件运行设置。" });
+        const saved = await services.modelConfig.setPluginRuntimeSettings(current.revision, patch);
+        // 单插件覆盖马上交给运行时（对该插件 reload 后生效）；全局值要重启宿主才生效，这里不动。
+        if (patch.overrides !== undefined) runtime?.setPluginCallTimeouts?.(saved.callTimeouts);
+        return send(200, view(saved));
       }
       const icon = /^\/api\/market-icons\/([a-f0-9]{64})\.png$/.exec(pathname);
       if (icon && req.method === "GET") {

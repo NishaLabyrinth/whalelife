@@ -7,14 +7,31 @@ import { fileURLToPath } from "node:url";
 import { PluginRPC } from "./plugin-rpc.ts";
 import { forwardPluginHttp, type PluginHttpEndpoint } from "./plugin-http-bridge.ts";
 
-export type PluginRuntimeOptions = { startupTimeoutMs?: number; callTimeoutMs?: number; heartbeatTimeoutMs?: number; stopTimeoutMs?: number; maxOldGenerationSizeMb?: number };
+export type PluginRuntimeOptions = { startupTimeoutMs?: number; callTimeoutMs?: number; heartbeatTimeoutMs?: number; stopTimeoutMs?: number; maxOldGenerationSizeMb?: number; callTimeouts?: Record<string, number> };
 const defaults = { startupTimeoutMs: 15000, callTimeoutMs: 600000, heartbeatTimeoutMs: 5000, stopTimeoutMs: 1000, maxOldGenerationSizeMb: 256 };
+export const defaultCallTimeoutMs = defaults.callTimeoutMs;
+/** 调用时长的合法范围（毫秒）：与插件运行配置的校验保持一致。 */
+export const callTimeoutBounds = { min: 50, max: 3600000 };
+export const validCallTimeout = (value: unknown): value is number =>
+  Number.isSafeInteger(value) && (value as number) >= callTimeoutBounds.min && (value as number) <= callTimeoutBounds.max;
+// 与 plugin-state.ts 的 validPluginId 保持一致：小写字母开头的段，斜杠分隔子插件。
+export const validCallTimeoutId = (id: unknown) =>
+  typeof id === "string" && /^[a-z][a-z0-9-]*(\/[a-z][a-z0-9-]*)*$/.test(id);
 export function pluginRuntimeOptions(input: PluginRuntimeOptions = {}) {
-  const result = { ...defaults };
+  const result: typeof defaults & { callTimeouts: Record<string, number> } = { ...defaults, callTimeouts: {} };
   for (const key of Object.keys(defaults) as Array<keyof typeof defaults>) if (input[key] !== undefined) {
     const value = input[key]!;
-    if (!Number.isSafeInteger(value) || value < (key === "maxOldGenerationSizeMb" ? 16 : 50) || value > (key === "maxOldGenerationSizeMb" ? 4096 : 3600000)) throw Error("插件运行配置无效：" + key);
+    if (!Number.isSafeInteger(value) || value < (key === "maxOldGenerationSizeMb" ? 16 : callTimeoutBounds.min) || value > (key === "maxOldGenerationSizeMb" ? 4096 : callTimeoutBounds.max)) throw Error("插件运行配置无效：" + key);
     result[key] = value;
+  }
+  // 单个插件覆盖全局 callTimeoutMs；只影响之后启动的插件进程（reload 一次即生效）。
+  if (input.callTimeouts !== undefined) {
+    if (typeof input.callTimeouts !== "object" || input.callTimeouts === null || Array.isArray(input.callTimeouts))
+      throw Error("插件运行配置无效：callTimeouts");
+    for (const [id, value] of Object.entries(input.callTimeouts)) {
+      if (!validCallTimeoutId(id) || !validCallTimeout(value)) throw Error("插件运行配置无效：callTimeouts." + id);
+      result.callTimeouts[id] = value;
+    }
   }
   return result;
 }

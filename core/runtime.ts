@@ -74,6 +74,10 @@ export class Runtime {
       await Promise.allSettled([...this.records.values()].map((record) => record.execution?.close()));
     };
   }
+  /** 单插件的调用时长覆盖（毫秒）：只影响之后 reload 起来的插件进程，已运行的不变。 */
+  setPluginCallTimeouts(callTimeouts: Record<string, number>) {
+    this.processOptions = pluginRuntimeOptions({ ...this.processOptions, callTimeouts: { ...callTimeouts } });
+  }
   list() {
     return [...this.records.values()].map(
       ({ id, manifest, status, error }) => ({ ...manifest, id, status, error,
@@ -568,7 +572,10 @@ export class Runtime {
       try {
         for (const name of manifest.depends ?? []) get(name);
         if (isolated) {
-          const execution = new PluginProcess(id, ctx, this.processOptions, (error) => {
+          const execution = new PluginProcess(id, ctx, {
+            ...this.processOptions,
+            callTimeoutMs: this.processOptions.callTimeouts[id] ?? this.processOptions.callTimeoutMs,
+          }, (error) => {
             if (this.records.get(id) !== record || controller.signal.aborted) return;
             fail(error);
             void this.stop(id, true).catch((cleanup) => this.logger.error("故障插件清理失败", { id, error: cleanup }));
