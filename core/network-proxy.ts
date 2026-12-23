@@ -7,12 +7,12 @@
 import { isIP } from "node:net";
 import { ProxyAgent } from "undici";
 
-export interface NetworkProxySettings { enabled?: unknown; url?: unknown; no_proxy?: unknown }
-export interface ProxySummary { enabled: boolean; source: "settings" | "env" | null; url: string; noProxy: string[] }
+export interface NetworkProxySettings { enabled?: unknown; url?: unknown; no_proxy?: unknown; direct_fallback?: unknown }
+export interface ProxySummary { enabled: boolean; source: "settings" | "env" | null; url: string; noProxy: string[]; directFallback: boolean }
 export interface NetworkProxyTest { ok: boolean; url: string; status?: number; ms: number; mode: "proxy" | "direct"; proxy: string; error?: string }
 
 let agent: ProxyAgent | undefined;
-let state: { url: string; source: "settings" | "env"; noProxy: string[] } | undefined;
+let state: { url: string; source: "settings" | "env"; noProxy: string[]; directFallback: boolean } | undefined;
 
 const maxURLLength = 512;
 const scheme = /^[a-z][a-z0-9+.-]*:\/\//i;
@@ -75,7 +75,7 @@ export function bypassProxy(hostname: string, port: string, rules: readonly stri
 const envURL = (env: NodeJS.ProcessEnv) => normalizeProxyURL(env.HTTPS_PROXY ?? env.https_proxy ?? env.HTTP_PROXY ?? env.http_proxy);
 const envNoProxy = (env: NodeJS.ProcessEnv) => env.NO_PROXY ?? env.no_proxy;
 
-interface ProxyPlan { state?: { url: string; source: "settings" | "env"; noProxy: string[] }; agent?: ProxyAgent }
+interface ProxyPlan { state?: { url: string; source: "settings" | "env"; noProxy: string[]; directFallback: boolean }; agent?: ProxyAgent }
 
 export const proxyAddressError = "代理地址仅支持 HTTP 主机及端口，不可包含凭据、路径、查询参数或片段";
 const missingAddress = () => Error("请填写有效的 HTTP 代理地址，例如 http://127.0.0.1:7890（留空则使用环境变量 HTTPS_PROXY / HTTP_PROXY）");
@@ -91,7 +91,9 @@ function planNetworkProxy(settings: NetworkProxySettings | undefined, env: NodeJ
   if (!chosen) throw missingAddress();
   return {
     state: { url: chosen, source: configured ? "settings" : "env",
-      noProxy: parseNoProxy(configured ? settings.no_proxy : envNoProxy(env)) },
+      noProxy: parseNoProxy(configured ? settings.no_proxy : envNoProxy(env)),
+      // 独立的回退开关：只有用户显式打开，公开下载才被允许在代理连不上时改直连一次。
+      directFallback: settings.direct_fallback === true },
     agent: new ProxyAgent({ uri: chosen, proxyTunnel: true }),
   };
 }
@@ -114,8 +116,9 @@ export function configureNetworkProxy(settings: NetworkProxySettings | undefined
 
 export function summary(): ProxySummary {
   return state
-    ? { enabled: true, source: state.source, url: redactProxyURL(state.url), noProxy: [...state.noProxy] }
-    : { enabled: false, source: null, url: "", noProxy: [] };
+    ? { enabled: true, source: state.source, url: redactProxyURL(state.url), noProxy: [...state.noProxy],
+        directFallback: state.directFallback }
+    : { enabled: false, source: null, url: "", noProxy: [], directFallback: false };
 }
 
 export function dispatcherFor(input: string | URL) {
@@ -125,7 +128,9 @@ export function dispatcherFor(input: string | URL) {
   return bypassProxy(url.hostname, port, state.noProxy) ? undefined : agent;
 }
 
-export type NetworkFetch = (input: string | URL, init?: RequestInit) => Promise<Response>;
+export type NetworkFetch = (input: string | URL, init?: RequestInit, purpose?: NetworkPurpose) => Promise<Response>;
+/** 调用用途：只有明确标为公开下载的请求才有资格在代理连不上时回退直连。 */
+export type NetworkPurpose = "public-download";
 
 const connectionErrors = new Set([
   "ECONNREFUSED", "ECONNRESET", "EHOSTUNREACH", "ENETUNREACH", "ETIMEDOUT",
@@ -138,13 +143,38 @@ function noticeDirectFallback(input: string, proxy: string, code: string) {
   const now = Date.now();
   if (now - fallbackNoticeAt < 60_000) return;
   fallbackNoticeAt = now;
-  console.warn(`出网代理连接失败（${redactProxyURL(proxy)}，${code}），本请求改直连：${new URL(input).host}`);
+  console.warn(`出网代理连接失败（${redactProxyURL(proxy)}，${code}），本次公开下载改直连：${new URL(input).host}`);
+}
+
+/** 只有带明确连接类错误码的 fetch failed 才算「代理连不上」；原因不明（没有 cause、不是连接类代码）一律保留原错误。 */
+function connectionFailureCode(error: unknown): string | undefined {
+  if (!(error instanceof TypeError) || error.message !== "fetch failed") return undefined;
+  const seen = new Set<unknown>();
+  const scan = (cause: unknown, depth: number): string | undefined => {
+    if (!cause || typeof cause !== "object" || depth > 3 || seen.has(cause)) return undefined;
+    seen.add(cause);
+    const record = cause as { code?: unknown; errors?: unknown; cause?: unknown };
+    if (typeof record.code === "string" && record.code) return connectionErrors.has(record.code) ? record.code : undefined;
+    if (Array.isArray(record.errors)) {
+      for (const item of record.errors) { const hit = scan(item, depth + 1); if (hit) return hit; }
+    }
+    return scan(record.cause, depth + 1);
+  };
+  return scan(error.cause, 0);
+}
+
+/** 允许回退的条件：用户显式打开 direct_fallback、调用方标明用途是公开下载、无请求体的 GET/HEAD、未取消。 */
+function canFallbackDirect(error: unknown, init: RequestInit, purpose?: NetworkPurpose) {
+  if (state?.directFallback !== true || purpose !== "public-download") return undefined;
+  if (init.signal?.aborted || init.body != null || !/^(GET|HEAD)$/i.test(init.method ?? "GET")) return undefined;
+  return connectionFailureCode(error);
 }
 
 /** 所有主干出网请求的统一入口：开启代理时附带分发器，否则与直接 fetch 等价。
- *  代理走不通（代理程序没在听、端口变了、被拒）时回退直连再试一次：设置优先，不行才回退。
- *  只重放无请求体的 GET/HEAD。模型 POST 可能已经执行，不能因连接断开再发一次。 */
-export async function networkFetch(input: string | URL, init: RequestInit = {}) {
+ *  直连回退是单独的开关（默认关闭）：只有 direct_fallback 打开、且调用方标明是公开下载时，
+ *  代理连接失败才改直连再试一次。模型请求、带凭据的请求和普通读取始终按代理设置走，
+ *  原因不明的失败也不回退。 */
+export async function networkFetch(input: string | URL, init: RequestInit = {}, purpose?: NetworkPurpose) {
   const dispatcher = dispatcherFor(input);
   if (!dispatcher) return fetch(input, init);
   const proxy = state?.url ?? "";
@@ -153,12 +183,9 @@ export async function networkFetch(input: string | URL, init: RequestInit = {}) 
   try {
     return await fetch(url, { ...options, dispatcher } as RequestInit);
   } catch (error) {
-    if (options.signal?.aborted || options.body != null || !/^(GET|HEAD)$/i.test(options.method ?? "GET") ||
-        !(error instanceof TypeError) || error.message !== "fetch failed") throw error;
-    // Node 也将请求校验、重定向、证书等错误包装为 TypeError。
-    const code = (error.cause as { code?: string } | undefined)?.code;
-    if (error.cause !== undefined && (!code || !connectionErrors.has(code))) throw error;
-    noticeDirectFallback(url, proxy, code ?? "连接失败");
+    const code = canFallbackDirect(error, options, purpose);
+    if (!code) throw error;
+    noticeDirectFallback(url, proxy, code);
     return fetch(url, options);
   }
 }

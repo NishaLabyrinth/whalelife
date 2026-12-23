@@ -72,7 +72,7 @@ export async function marketAsset(kind: "inventory" | "icon", digest: string, sh
     shutdown.throwIfAborted();
     const last = url === urls.at(-1);
     const signal = AbortSignal.any([shutdown, AbortSignal.timeout(last ? 12_000 : 4_000)]);
-    try { return verify(await bytes(await request(url.href, { ...options, signal }), limit)); }
+    try { return verify(await bytes(await request(url.href, { ...options, signal }, "public-download"), limit)); }
     catch (error) {
       shutdown.throwIfAborted();
       if (last) throw error;

@@ -367,7 +367,8 @@ export async function startWeb(config: any, services: any, runtime: any) {
         if (!input || typeof input !== "object" || Array.isArray(input) ||
             (input.enabled !== undefined && typeof input.enabled !== "boolean") ||
             (input.url !== undefined && typeof input.url !== "string") ||
-            (input.no_proxy !== undefined && typeof input.no_proxy !== "string"))
+            (input.no_proxy !== undefined && typeof input.no_proxy !== "string") ||
+            (input.direct_fallback !== undefined && typeof input.direct_fallback !== "boolean"))
           return send(400, { error: "网络设置格式无效。" });
         if (input.revision !== revision) return send(409, { error: "网络设置已变化，请刷新后重新编辑。" });
         const url = input.url === undefined ? settings.url : input.url.trim();
@@ -382,8 +383,10 @@ export async function startWeb(config: any, services: any, runtime: any) {
         } catch (error) {
           return send(400, { error: error instanceof Error ? error.message : "请检查下载源设置。" });
         }
-        const candidate = { enabled: input.enabled ?? settings.enabled, url, no_proxy: noProxy, ...downloads };
-        const proxyChanged = candidate.enabled !== settings.enabled || url !== settings.url || noProxy !== settings.no_proxy;
+        const candidate = { enabled: input.enabled ?? settings.enabled, url, no_proxy: noProxy,
+          direct_fallback: input.direct_fallback === undefined ? settings.direct_fallback === true : input.direct_fallback, ...downloads };
+        const proxyChanged = candidate.enabled !== settings.enabled || url !== settings.url || noProxy !== settings.no_proxy ||
+          candidate.direct_fallback !== (settings.direct_fallback === true);
         if (proxyChanged) {
           if (url && !normalizeProxyURL(url) && (url !== settings.url || candidate.enabled))
             return send(400, { error: proxyAddressError });

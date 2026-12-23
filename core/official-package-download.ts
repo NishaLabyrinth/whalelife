@@ -46,7 +46,7 @@ async function openAsset(source: URL, signal: AbortSignal, github: boolean): Pro
     const response = await networkFetch(url, {
       redirect: "manual", credentials: "omit", referrerPolicy: "no-referrer",
       headers: { Accept: "application/octet-stream", "Accept-Encoding": "identity" }, signal,
-    });
+    }, "public-download");
     if (response.status === 200 && response.body && !response.redirected) return response;
     await response.body?.cancel();
     if (!redirects.has(response.status)) throw Error(`获取 ${github ? "GitHub" : "镜像"} 发行包失败（HTTP ${response.status}）。`);

@@ -735,10 +735,11 @@ export class ModelConfig {
         enabled: network.enabled === true,
         url: storedProxyURL(network.url),
         no_proxy: typeof network.no_proxy === "string" ? network.no_proxy : "",
+        direct_fallback: network.direct_fallback === true,
       },
     };
   }
-  setNetworkSettings(revision: string, settings: DownloadSettings & { enabled?: boolean; url?: string; no_proxy?: string }) {
+  setNetworkSettings(revision: string, settings: DownloadSettings & { enabled?: boolean; url?: string; no_proxy?: string; direct_fallback?: boolean }) {
     const task = this.queue.then(async () => {
       const raw = await readFile(this.file, "utf8");
       if (!revision || hash(raw) !== revision)
@@ -759,8 +760,11 @@ export class ModelConfig {
         url = old.url;
       }
       const downloads = normalizeDownloadSettings(next);
-      const known = { enabled, url, no_proxy, ...downloads };
-      if (enabled || url || no_proxy || downloads.download_mode !== defaultDownloadMode || downloads.mirror_url ||
+      // 独立开关默认关闭；旧配置没有这个键时保持原样（不回退直连），不往磁盘写多余字段。
+      const directFallback = next.direct_fallback === true;
+      const known: Record<string, unknown> = { enabled, url, no_proxy, ...downloads };
+      if (directFallback || (disk.network && Object.hasOwn(disk.network, "direct_fallback"))) known.direct_fallback = directFallback;
+      if (enabled || url || no_proxy || directFallback || downloads.download_mode !== defaultDownloadMode || downloads.mirror_url ||
           Object.keys(disk.network ?? {}).some(key => !Object.hasOwn(known, key)))
         disk.network = { ...disk.network, ...known };
       else delete disk.network;

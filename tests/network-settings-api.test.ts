@@ -324,6 +324,9 @@ test("the settings panel renders the proxy switch, address fields and a connecti
   assert.match(custom, /id="network-mirror-url"[^>]*value="https:\/\/mirror.example.com\/\{url\}"/);
   assert.doesNotMatch(custom, /id="network-mirror-url"[^>]*(?:hidden|disabled)/);
   assert.match(custom, /公开下载路径.*摘要校验.*模型请求和凭据/);
+  assert.match(html, /id="network-proxy-no-proxy"/);
+  assert.match(html, /id="network-direct-fallback"/);
+  assert.doesNotMatch(html, /id="network-direct-fallback"[^>]*checked/);
   assert.match(html, /data-proxy-save/);
   assert.match(html, /data-proxy-test/);
   // 展开态只保留操作说明，不再显示「当前：环境变量：…」这类状态文本。
@@ -352,4 +355,31 @@ test("the settings panel renders the proxy switch, address fields and a connecti
   const proxied = mod.networkSettingsContent({ networkSettings: { expanded: true, data,
     result: { ok: true, url: "https://github.com", status: 200, ms: 12, mode: "proxy", proxy: "http://127.0.0.1:7890" } } });
   assert.match(proxied, /经代理 http:\/\/127\.0\.0\.1:7890/);
+});
+
+test("直连回退开关默认关闭，单独保存即时生效，旧配置不自动开启", async t => {
+  const root = await temporaryDirectory("whale-direct-fallback-");
+  const file = join(root, "config/config.json");
+  let app: any;
+  t.after(async () => {
+    await app?.close();
+    configureNetworkProxy(undefined, {});
+    configureDownloadSources({ download_mode: "github" });
+  });
+  const setup = await bootWithNetwork(root, { enabled: true, url: "http://127.0.0.1:9" });
+  app = setup.app;
+  const { network } = setup;
+  const first = await network();
+  assert.equal(first.settings.direct_fallback, false);
+  assert.equal(first.effective.directFallback, false);
+  assert.equal(Object.hasOwn(JSON.parse(await readFile(file, "utf8")).network, "direct_fallback"), false);
+  const on = await network({ revision: first.revision, direct_fallback: true });
+  assert.equal(on.settings.direct_fallback, true);
+  assert.equal(on.effective.directFallback, true);
+  assert.equal(JSON.parse(await readFile(file, "utf8")).network.direct_fallback, true);
+  const off = await network({ revision: on.revision, direct_fallback: false });
+  assert.equal(off.settings.direct_fallback, false);
+  assert.equal(off.effective.directFallback, false);
+  await network({ revision: off.revision, direct_fallback: "yes" }, 400);
+  assert.equal((await network()).settings.direct_fallback, false);
 });

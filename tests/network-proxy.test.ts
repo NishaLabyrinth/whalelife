@@ -237,42 +237,57 @@ test("启动时遇到无法创建的代理配置仍能启动并按直连运行",
   }
 });
 
-test("代理连不上时 networkFetch 回退直连一次，取消时不重试", async (t) => {
+test("代理连接失败时，只有打开直连回退且标明公开下载的请求才回退一次", async (t) => {
   const seen: any[] = [];
   let proxyFails = true;
   let directFails = false;
+  const refused = () => new TypeError("fetch failed", { cause: Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" }) });
   t.mock.method(globalThis, "fetch", async (_input: any, init: any) => {
     seen.push(init?.dispatcher);
     if (init?.signal?.aborted) throw new DOMException("This operation was aborted", "AbortError");
     if (init?.dispatcher) {
-      if (proxyFails) throw new TypeError("fetch failed");
+      if (proxyFails) throw refused();
       return new Response("proxy", { status: 200 });
     }
-    if (directFails) throw new TypeError("fetch failed");
+    if (directFails) throw refused();
     return new Response("direct", { status: 200 });
   });
   try {
+    // 旧配置（没写 direct_fallback）：即使调用方标明公开下载，也不回退。
     configureNetworkProxy({ enabled: true, url: "http://127.0.0.1:9" }, {});
-    // 设置优先：第一次走代理；代理连不上，就回退直连再试一次。
-    const viaDirect = await networkFetch("https://gh-proxy.org/example");
+    await assert.rejects(networkFetch("https://gh-proxy.org/example", {}, "public-download"), TypeError);
+    assert.equal(seen.length, 1);
+    // 明确关闭同样不回退。
+    seen.length = 0;
+    configureNetworkProxy({ enabled: true, url: "http://127.0.0.1:9", direct_fallback: false }, {});
+    await assert.rejects(networkFetch("https://gh-proxy.org/example", {}, "public-download"), TypeError);
+    assert.equal(seen.length, 1);
+    // 打开回退后：公开下载的无体 GET 走代理失败 → 直连一次。
+    seen.length = 0;
+    configureNetworkProxy({ enabled: true, url: "http://127.0.0.1:9", direct_fallback: true }, {});
+    const viaDirect = await networkFetch("https://gh-proxy.org/example", {}, "public-download");
     assert.equal(await viaDirect.text(), "direct");
-    assert.deepEqual(seen.length, 2);
+    assert.equal(seen.length, 2);
     assert.notEqual(seen[0], undefined);
     assert.equal(seen[1], undefined);
-    // 直连也失败：只试两次，不无限回退，错误照原样抛出。
+    // 没有标明公开下载的普通请求（例如模型列表）不回退。
+    seen.length = 0;
+    await assert.rejects(networkFetch("https://gh-proxy.org/example"), TypeError);
+    assert.equal(seen.length, 1);
+    // 直连也失败：只试两次，不再多试，错误照原样抛出。
     seen.length = 0;
     directFails = true;
-    await assert.rejects(networkFetch("https://gh-proxy.org/example"), TypeError);
+    await assert.rejects(networkFetch("https://gh-proxy.org/example", {}, "public-download"), TypeError);
     assert.equal(seen.length, 2);
     // 调用方已取消：不再直连重试。
     seen.length = 0;
     directFails = false;
-    await assert.rejects(networkFetch("https://gh-proxy.org/example", { signal: AbortSignal.abort() }));
+    await assert.rejects(networkFetch("https://gh-proxy.org/example", { signal: AbortSignal.abort() }, "public-download"));
     assert.equal(seen.length, 1);
     // 代理正常：不发第二次请求。
     seen.length = 0;
     proxyFails = false;
-    const viaProxy = await networkFetch("https://gh-proxy.org/example");
+    const viaProxy = await networkFetch("https://gh-proxy.org/example", {}, "public-download");
     assert.equal(await viaProxy.text(), "proxy");
     assert.equal(seen.length, 1);
   } finally {
@@ -280,7 +295,7 @@ test("代理连不上时 networkFetch 回退直连一次，取消时不重试", 
   }
 });
 
-test("只对走代理的无体 GET/HEAD 连接失败回退，保留取消、HTTP 和请求构造错误", async (t) => {
+test("回退只认公开下载的无体 GET/HEAD 与明确的连接错误码", async (t) => {
   const later = Date.now() + 61_000;
   t.mock.method(Date, "now", () => later);
   const calls: any[] = [], warnings: string[] = [];
@@ -295,33 +310,44 @@ test("只对走代理的无体 GET/HEAD 连接失败回退，保留取消、HTTP
     throw failure;
   });
   const url = "https://target.example/path?key=private";
-  const single = async (init: RequestInit, target = url) => {
+  const single = async (init: RequestInit, purpose?: string, target = url) => {
     calls.length = 0;
-    await assert.rejects(networkFetch(target, init), (e) => e === failure);
+    await assert.rejects(networkFetch(target, init, purpose as any), (e) => e === failure);
     assert.equal(calls.length, 1);
   };
   try {
-    await single({});
-    configureNetworkProxy({ enabled: true, url: "127.0.0.1:9", no_proxy: ".skip.example" }, {});
-    await single({}, "https://sub.skip.example");
+    // 未打开开关：即使公开下载也不回退（旧行为）。
+    await single({}, "public-download");
+    configureNetworkProxy({ enabled: true, url: "127.0.0.1:9", no_proxy: ".skip.example", direct_fallback: true }, {});
+    // 命中 NO_PROXY：本来就不走代理，不回退。
+    await single({}, "public-download", "https://sub.skip.example");
     assert.equal(calls[0], undefined);
-    await single({ method: "POST", body: "model input" });
-    await single({ method: "POST", body: new ReadableStream() });
-    await single({ method: "DELETE" });
-    await single({ body: "invalid GET" });
+    // 带请求体 / 非 GET HEAD：只发一次。
+    await single({ method: "POST", body: "model input" }, "public-download");
+    await single({ method: "POST", body: new ReadableStream() }, "public-download");
+    await single({ method: "DELETE" }, "public-download");
+    await single({ body: "invalid GET" }, "public-download");
+    // 已取消的请求不回退。
     abort = new AbortController();
-    await single({ signal: abort.signal });
+    await single({ signal: abort.signal }, "public-download");
     abort = undefined;
-    for (failure of [new TypeError("Invalid header"), new TypeError("fetch failed", { cause: Error("unexpected redirect") }),
-      new TypeError("fetch failed", { cause: { code: "CERT_HAS_EXPIRED" } })]) await single({});
+    // 原因不明或不是连接类错误码：保留原错误，不回退。
+    for (const error of [new TypeError("Invalid header"), new TypeError("fetch failed"),
+      new TypeError("fetch failed", { cause: Error("unexpected redirect") }),
+      new TypeError("fetch failed", { cause: { code: "CERT_HAS_EXPIRED" } })]) {
+      failure = error;
+      await single({}, "public-download");
+    }
+    // HTTP 状态错误不是连接失败。
     failure = new Response("error", { status: 503 });
     calls.length = 0;
-    assert.equal(await networkFetch(url), failure);
+    assert.equal(await networkFetch(url, {}, "public-download"), failure);
     assert.equal(calls.length, 1);
     assert.equal(warnings.length, 0);
+    // 公开下载的 HEAD：代理拒连 → 直连一次；一分钟内只提示一次，且不带查询串。
     failure = refused;
     calls.length = 0;
-    for (let i = 0; i < 2; i++) await assert.rejects(networkFetch(url, { method: "HEAD" }), refused);
+    for (let i = 0; i < 2; i++) await assert.rejects(networkFetch(url, { method: "HEAD" }, "public-download"), refused);
     assert.deepEqual(calls.map(Boolean), [true, false, true, false]);
     assert.equal(warnings.length, 1);
     assert.match(warnings[0], /ECONNREFUSED.*target.example/);
@@ -355,22 +381,24 @@ test("切换代理不截断已返回的流，读完后旧隧道释放", { timeou
   await closed;
 });
 
-test("真实代理拒连时仅 GET 回退，连接测试报告原路线", async t => {
+test("真实代理拒连时只有公开下载 GET 回退，连接测试报告原路线", async t => {
   const original = globalThis.fetch;
   const calls: boolean[] = [];
   t.mock.method(globalThis, "fetch", async (url: string, init: any) => {
     calls.push(Boolean(init.dispatcher));
     return init.dispatcher ? original(url, init) : new Response("direct");
   });
-  const candidate = { enabled: true, url: "127.0.0.1:9" };
+  const candidate = { enabled: true, url: "127.0.0.1:9", direct_fallback: true };
   const url = "https://target.invalid/file";
   t.after(() => { configureNetworkProxy(undefined, {}); });
   configureNetworkProxy(candidate, {});
-  assert.equal(await (await networkFetch(url)).text(), "direct");
-  await assert.rejects(networkFetch(url, { method: "POST", body: "data" }), (error: any) => error.cause?.code === "ECONNREFUSED");
+  assert.equal(await (await networkFetch(url, {}, "public-download")).text(), "direct");
+  await assert.rejects(networkFetch(url), (error: any) => error.cause?.code === "ECONNREFUSED");
+  await assert.rejects(networkFetch(url, { method: "POST", body: "data" }, "public-download"),
+    (error: any) => error.cause?.code === "ECONNREFUSED");
   const result = await testProxyConnection(url, 3000, candidate);
   assert.equal(result.ok, false);
   assert.equal(result.mode, "proxy");
   assert.equal((await testProxyConnection("bad target", 3000, candidate)).ok, false);
-  assert.deepEqual(calls, [true, false, true, true]);
+  assert.deepEqual(calls, [true, false, true, true, true]);
 });

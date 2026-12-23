@@ -211,6 +211,8 @@ export async function latestHostRelease(current: string, request: NetworkFetch =
 
 async function download(release: HostRelease, request: NetworkFetch) {
   // The exact archive version, size and digest come from the verified manifest.
+  // 发行包属于明确的公开下载：只有用户打开直连回退开关时才会在代理连不上时改直连。
+  const requestDownload: NetworkFetch = (input, init) => request(input, init, "public-download");
   const original = downloadURL(release.version);
   const candidates = downloadCandidates(new URL(original));
   const deadline = AbortSignal.timeout(180_000);
@@ -223,7 +225,7 @@ async function download(release: HostRelease, request: NetworkFetch) {
     const signal = AbortSignal.any([deadline, controller.signal]);
     try {
       // Only the original URL can redirect to a signed GitHub CDN location.
-      const response = github ? await fetchAsset(original, signal, request) : await requestAsset(source, signal, request);
+      const response = github ? await fetchAsset(original, signal, requestDownload) : await requestAsset(source, signal, requestDownload);
       if (response.status !== 200 || response.redirected) {
         await response.body?.cancel();
         throw Error(`获取本体发行包失败（HTTP ${response.status}）`);
