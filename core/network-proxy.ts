@@ -107,7 +107,8 @@ export function configureNetworkProxy(settings: NetworkProxySettings | undefined
   const previous = agent;
   agent = next.agent;
   state = next.state;
-  previous?.destroy().catch(() => {});
+  // 旧分发器停止接收新请求，等已交给调用方的响应流结束再释放连接。
+  previous?.close().catch(() => previous.destroy()).catch(() => {});
   return summary();
 }
 
@@ -126,31 +127,39 @@ export function dispatcherFor(input: string | URL) {
 
 export type NetworkFetch = (input: string | URL, init?: RequestInit) => Promise<Response>;
 
+const connectionErrors = new Set([
+  "ECONNREFUSED", "ECONNRESET", "EHOSTUNREACH", "ENETUNREACH", "ETIMEDOUT",
+  "ENOTFOUND", "EAI_AGAIN", "EPIPE", "UND_ERR_CONNECT_TIMEOUT", "UND_ERR_SOCKET",
+]);
 let fallbackNoticeAt = 0;
 
 /** 代理在连接层失败时提示一次（一分钟内不重复刷）；只写主机名，不带地址里的凭据。 */
-function noticeDirectFallback(input: string | URL, error: unknown) {
+function noticeDirectFallback(input: string, proxy: string, code: string) {
   const now = Date.now();
   if (now - fallbackNoticeAt < 60_000) return;
   fallbackNoticeAt = now;
-  let host = "";
-  try { host = new URL(String(input)).host; } catch { host = String(input).slice(0, 80); }
-  const code = (error as { cause?: { code?: string } })?.cause?.code ?? "连接失败";
-  console.warn(`出网代理连不上（${redactProxyURL(state?.url ?? "")}，${code}），本请求改直连：${host}`);
+  console.warn(`出网代理连接失败（${redactProxyURL(proxy)}，${code}），本请求改直连：${new URL(input).host}`);
 }
 
 /** 所有主干出网请求的统一入口：开启代理时附带分发器，否则与直接 fetch 等价。
  *  代理走不通（代理程序没在听、端口变了、被拒）时回退直连再试一次：设置优先，不行才回退。
- *  只在连接层重试（fetch 以 TypeError 拒绝）；调用方已取消就不重试，HTTP 状态错误照旧由调用方判断。 */
+ *  只重放无请求体的 GET/HEAD。模型 POST 可能已经执行，不能因连接断开再发一次。 */
 export async function networkFetch(input: string | URL, init: RequestInit = {}) {
   const dispatcher = dispatcherFor(input);
   if (!dispatcher) return fetch(input, init);
+  const proxy = state?.url ?? "";
+  const url = String(input);
+  const options = { ...init };
   try {
-    return await fetch(input, { ...init, dispatcher } as RequestInit);
+    return await fetch(url, { ...options, dispatcher } as RequestInit);
   } catch (error) {
-    if (!(error instanceof TypeError) || init.signal?.aborted) throw error;
-    noticeDirectFallback(input, error);
-    return fetch(input, init);
+    if (options.signal?.aborted || options.body != null || !/^(GET|HEAD)$/i.test(options.method ?? "GET") ||
+        !(error instanceof TypeError) || error.message !== "fetch failed") throw error;
+    // Node 也将请求校验、重定向、证书等错误包装为 TypeError。
+    const code = (error.cause as { code?: string } | undefined)?.code;
+    if (error.cause !== undefined && (!code || !connectionErrors.has(code))) throw error;
+    noticeDirectFallback(url, proxy, code ?? "连接失败");
+    return fetch(url, options);
   }
 }
 
@@ -173,15 +182,18 @@ export async function testProxyConnection(target = "https://github.com", timeout
         error: String(error?.message ?? error).slice(0, 200) };
     }
   }
-  let route: ProxyAgent | undefined;
-  if (testState && testAgent) {
-    const url = new URL(target);
-    const port = url.port || (url.protocol === "https:" ? "443" : "80");
-    route = bypassProxy(url.hostname, port, testState.noProxy) ? undefined : testAgent;
-  }
-  const mode = route ? "proxy" : "direct";
-  const proxy = route ? redactProxyURL(testState?.url ?? "") : "";
+  let mode: NetworkProxyTest["mode"] = "direct", proxy = "";
   try {
+    let route: ProxyAgent | undefined;
+    if (testState && testAgent) {
+      const url = new URL(target);
+      const port = url.port || (url.protocol === "https:" ? "443" : "80");
+      if (!bypassProxy(url.hostname, port, testState.noProxy)) {
+        route = testAgent;
+        mode = "proxy";
+        proxy = redactProxyURL(testState.url);
+      }
+    }
     const response = await fetch(target, { method: "HEAD", redirect: "manual",
       signal: AbortSignal.timeout(timeoutMs), ...(route ? { dispatcher: route } : {}) } as RequestInit);
     await response.body?.cancel();

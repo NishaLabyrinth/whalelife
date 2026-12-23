@@ -3,6 +3,8 @@
  * Additional terms under AGPLv3 Section 7: see LICENSE-ADDITIONAL.
  */
 import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import { once } from "node:events";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -276,4 +278,99 @@ test("代理连不上时 networkFetch 回退直连一次，取消时不重试", 
   } finally {
     configureNetworkProxy(undefined, {});
   }
+});
+
+test("只对走代理的无体 GET/HEAD 连接失败回退，保留取消、HTTP 和请求构造错误", async (t) => {
+  const later = Date.now() + 61_000;
+  t.mock.method(Date, "now", () => later);
+  const calls: any[] = [], warnings: string[] = [];
+  const refused = new TypeError("fetch failed", { cause: { code: "ECONNREFUSED" } });
+  let failure: Error | Response = refused;
+  let abort: AbortController | undefined;
+  t.mock.method(console, "warn", (line: string) => warnings.push(line));
+  t.mock.method(globalThis, "fetch", async (_url: any, init: any) => {
+    calls.push(init.dispatcher);
+    if (failure instanceof Response) return failure;
+    abort?.abort(failure);
+    throw failure;
+  });
+  const url = "https://target.example/path?key=private";
+  const single = async (init: RequestInit, target = url) => {
+    calls.length = 0;
+    await assert.rejects(networkFetch(target, init), (e) => e === failure);
+    assert.equal(calls.length, 1);
+  };
+  try {
+    await single({});
+    configureNetworkProxy({ enabled: true, url: "127.0.0.1:9", no_proxy: ".skip.example" }, {});
+    await single({}, "https://sub.skip.example");
+    assert.equal(calls[0], undefined);
+    await single({ method: "POST", body: "model input" });
+    await single({ method: "POST", body: new ReadableStream() });
+    await single({ method: "DELETE" });
+    await single({ body: "invalid GET" });
+    abort = new AbortController();
+    await single({ signal: abort.signal });
+    abort = undefined;
+    for (failure of [new TypeError("Invalid header"), new TypeError("fetch failed", { cause: Error("unexpected redirect") }),
+      new TypeError("fetch failed", { cause: { code: "CERT_HAS_EXPIRED" } })]) await single({});
+    failure = new Response("error", { status: 503 });
+    calls.length = 0;
+    assert.equal(await networkFetch(url), failure);
+    assert.equal(calls.length, 1);
+    assert.equal(warnings.length, 0);
+    failure = refused;
+    calls.length = 0;
+    for (let i = 0; i < 2; i++) await assert.rejects(networkFetch(url, { method: "HEAD" }), refused);
+    assert.deepEqual(calls.map(Boolean), [true, false, true, false]);
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0], /ECONNREFUSED.*target.example/);
+    assert.doesNotMatch(warnings[0], /private/);
+  } finally {
+    configureNetworkProxy(undefined, {});
+  }
+});
+
+test("切换代理不截断已返回的流，读完后旧隧道释放", { timeout: 5000 }, async (t) => {
+  const proxy = createServer();
+  t.after(() => { configureNetworkProxy(undefined, {}); proxy.close(); });
+  const connected = once(proxy, "connect");
+  proxy.listen(0, "127.0.0.1");
+  await once(proxy, "listening");
+  configureNetworkProxy({ enabled: true, url: "127.0.0.1:" + (proxy.address() as any).port }, {});
+  const request = networkFetch("http://target.invalid/file");
+  const [, socket] = await connected;
+  t.after(() => socket.destroy());
+  const closed = once(socket, "close");
+  socket.on("end", () => socket.end());
+  socket.resume();
+  socket.write("HTTP/1.1 200 OK\r\n\r\n");
+  await once(socket, "data");
+  socket.write("HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\nabc");
+  const response = await request;
+  configureNetworkProxy(undefined, {});
+  await new Promise(resolve => setTimeout(resolve, 50));
+  socket.write("def");
+  assert.equal(await response.text(), "abcdef");
+  await closed;
+});
+
+test("真实代理拒连时仅 GET 回退，连接测试报告原路线", async t => {
+  const original = globalThis.fetch;
+  const calls: boolean[] = [];
+  t.mock.method(globalThis, "fetch", async (url: string, init: any) => {
+    calls.push(Boolean(init.dispatcher));
+    return init.dispatcher ? original(url, init) : new Response("direct");
+  });
+  const candidate = { enabled: true, url: "127.0.0.1:9" };
+  const url = "https://target.invalid/file";
+  t.after(() => { configureNetworkProxy(undefined, {}); });
+  configureNetworkProxy(candidate, {});
+  assert.equal(await (await networkFetch(url)).text(), "direct");
+  await assert.rejects(networkFetch(url, { method: "POST", body: "data" }), (error: any) => error.cause?.code === "ECONNREFUSED");
+  const result = await testProxyConnection(url, 3000, candidate);
+  assert.equal(result.ok, false);
+  assert.equal(result.mode, "proxy");
+  assert.equal((await testProxyConnection("bad target", 3000, candidate)).ok, false);
+  assert.deepEqual(calls, [true, false, true, true]);
 });
