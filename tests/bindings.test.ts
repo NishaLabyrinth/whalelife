@@ -338,6 +338,12 @@ test("an unchanged persona or failed save never resets the current session", asy
   });
 });
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>(done => { resolve = done; });
+  return { promise, resolve };
+}
+
 async function pendingPersona(t: TestContext) {
   const { bindPersonas } = await import(new URL("../core/ui/personas.js", import.meta.url).href);
   const app = uiFixture(), config = app.state.config;
@@ -369,13 +375,12 @@ async function pendingPersona(t: TestContext) {
   const success = () => Response.json({ persona: created, config: {
     ...config, revision: "revision-two", personas: [...config.personas, created],
   } });
-  let release!: (response: Response) => void;
-  const first = new Promise<Response>(resolve => { release = resolve; });
+  const first = deferred<Response>();
   const calls: any[] = [];
   t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
     assert.equal(url, "/api/persona/config");
     calls.push(JSON.parse(String(init.body)));
-    return calls.length === 1 ? first : success();
+    return calls.length === 1 ? first.promise : success();
   });
   const submit = () => form.onsubmit({ preventDefault() {}, submitter: { value: "save" } });
   visit("personas");
@@ -393,7 +398,7 @@ async function pendingPersona(t: TestContext) {
   }
   assert.equal(calls.length, 1);
   const finish = async (response = success()) => {
-    release(response);
+    first.resolve(response);
     await saving;
   };
   return { app, get form() { return form; }, visit, finish, submit, calls, notices, draft };
@@ -449,23 +454,27 @@ test("status failure after creation does not re-open the draft or replace anothe
   assert.equal(page.calls.length, 1);
 });
 
-test("persona save-and-activate keeps the current session and messages", async () => {
-  const { bindPersonas } = await import(
+async function pendingActivation(t: TestContext, readConfig?: () => Response | Promise<Response>) {
+  const { bindPersonas, renderPersonas } = await import(
     new URL("../core/ui/personas.js", import.meta.url).href
   );
   const app = uiFixture();
+  const original = app.state.config;
+  const activated = { ...original, activePersona: "helper", revision: "revision-two" };
   const messages = [{ role: "user", text: "原会话" }];
   Object.assign(app.state, {
+    page: "personas",
     session: "keep-me",
     messages,
     personaSelection: "helper",
     personaDrafts: {
+      whale: { name: "鲸鲸", prompt: "另一份未保存的草稿", dirty: true, configRevision: original.revision },
       helper: {
         name: "研究助手",
         model: "",
         prompt: "助手",
         revision: "r",
-        configRevision: "c",
+        configRevision: original.revision,
       },
     },
   });
@@ -487,28 +496,108 @@ test("persona save-and-activate keeps the current session and messages", async (
   app.newSession = () =>
     assert.fail("activation must retain the current session");
   app.refreshStatus = async () => {};
-  app.render = () => {};
-  app.toast = () => {};
-  const originalFetch = globalThis.fetch;
-  globalThis.fetch = async () =>
-    new Response(
-      JSON.stringify({
-        config: app.state.config,
-        persona: { id: "helper", name: "研究助手", model: null },
-      }),
-    );
-  try {
-    bindPersonas(app);
-    await form.onsubmit({
-      preventDefault() {},
-      submitter: { value: "activate" },
-    });
+  let html = "";
+  app.render = () => { html = renderPersonas(app); };
+  const notices: string[] = [], calls: string[] = [];
+  app.toast = (text: string) => notices.push(text);
+  const ack = deferred<Response>();
+  t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+    calls.push((init.method ?? "GET") + " " + url);
+    if (url === "/api/model-config" && readConfig) return readConfig();
+    assert.equal(url, "/api/persona/config");
+    assert.equal(JSON.parse(String(init.body)).activate, true);
+    return ack.promise;
+  });
+  bindPersonas(app);
+  const saving = form.onsubmit({ preventDefault() {}, submitter: { value: "activate" } });
+  const finish = async () => {
+    ack.resolve(Response.json({ config: activated, persona: {
+      id: "helper", name: "研究助手", model: null, prompt: "助手", revision: "r",
+    } }));
+    await saving;
     assert.equal(errorBox.textContent, "");
     assert.equal(app.state.session, "keep-me");
     assert.equal(app.state.messages, messages);
-  } finally {
-    globalThis.fetch = originalFetch;
-  }
+    assert.equal(calls.filter(c => c.startsWith("POST")).length, 1);
+  };
+  return { app, original, activated, finish, calls, notices, get html() { return html; } };
+}
+
+test("persona save-and-activate keeps the current session and messages", async t => {
+  const page = await pendingActivation(t);
+  await page.finish();
+  assert.equal(page.app.state.config.activePersona, "helper");
+  assert.match(page.notices.at(-1)!, /已启用「研究助手」/);
+  assert.deepEqual(page.calls, ["POST /api/persona/config"]);
+});
+
+test("a late activation cannot undo another tab's confirmed switch back, even at the original revision", async t => {
+  const page = await pendingActivation(t, () => Response.json(page.original));
+  const { app, original } = page;
+  const other = app.state.personaDrafts.whale;
+  app.state.page = "models";
+  app.state.config = structuredClone(original);
+  app.state.page = "personas";
+  app.render();
+  assert.match(page.html, /当前聊天人格：<strong>鲸鲸/);
+  await page.finish();
+  assert.equal(app.state.config.activePersona, "whale");
+  assert.match(page.html, /当前聊天人格：<strong>鲸鲸/);
+  assert.match(page.html, /研究助手<\/strong><small>未启用/);
+  assert.match(page.notices.at(-1)!, /当前聊天人格为「鲸鲸」/);
+  assert.doesNotMatch(page.notices.join(""), /已启用「研究助手」/);
+  assert.equal(app.state.personaDrafts.whale, other);
+  assert.equal(other.dirty, true);
+  assert.equal(app.state.personaDrafts.helper.configRevision, "revision-two");
+  assert.match(page.html, /配置已有更新/);
+  assert.deepEqual(page.calls, ["POST /api/persona/config", "GET /api/model-config"]);
+});
+
+test("a refresh before the write completes still shows the successful activation", async t => {
+  const page = await pendingActivation(t, () => Response.json(page.activated));
+  page.app.state.config = structuredClone(page.original);
+  await page.finish();
+  assert.equal(page.app.state.config.activePersona, "helper");
+  assert.match(page.notices.at(-1)!, /已启用「研究助手」/);
+});
+
+test("status detecting another activation also reconciles an unrefreshed tab", async t => {
+  const page = await pendingActivation(t, () => Response.json(page.original));
+  page.app.refreshStatus = async () => { page.app.state.status = { persona: "whale" }; };
+  await page.finish();
+  assert.equal(page.app.state.config.activePersona, "whale");
+  assert.match(page.notices.at(-1)!, /当前聊天人格为「鲸鲸」/);
+});
+
+test("an overlapping read cannot overwrite a newer config or a replacement editor", async t => {
+  const reading = deferred<void>(), reply = deferred<Response>();
+  const page = await pendingActivation(t, () => { reading.resolve(); return reply.promise; });
+  const s = page.app.state;
+  s.config = structuredClone(page.original);
+  const edited = { ...s.personaDrafts.helper, prompt: "重新读取后补写", dirty: true };
+  s.personaDrafts.helper = edited;
+  const saving = page.finish();
+  await reading.promise;
+  const newer = { ...page.original, revision: "revision-three" };
+  s.config = newer;
+  reply.resolve(Response.json(page.activated));
+  await saving;
+  assert.equal(s.config, newer);
+  assert.equal(s.personaDrafts.helper, edited);
+  assert.match(page.html, /重新读取后补写/);
+  assert.match(page.html, /配置已有更新/);
+  assert.doesNotMatch(page.notices.join(""), /已启用「研究助手」/);
+});
+
+test("failed activation verification preserves refreshed config and never repeats the write", async t => {
+  const page = await pendingActivation(t, () => Response.json({ error: "读取失败" }, { status: 503 }));
+  const refreshed = structuredClone(page.original);
+  page.app.state.config = refreshed;
+  await page.finish();
+  assert.equal(page.app.state.config, refreshed);
+  assert.match(page.notices.at(-1)!, /已保存.*刷新.*失败/);
+  assert.equal(page.app.state.personaSaving, false);
+  assert.deepEqual(page.calls, ["POST /api/persona/config", "GET /api/model-config"]);
 });
 
 async function deletionPage(t: TestContext) {

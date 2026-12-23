@@ -17,6 +17,7 @@ import { basename, join, dirname, relative, resolve, sep, parse } from "node:pat
 import { createHash, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { outgoingMessage } from "./channel-history.ts";
+import { ChannelReceipts, type ReceiptSelection } from "./channel-receipts.ts";
 import { captureAtomicWriteFailure, storageErrorCode, storageFailureDetails } from "./storage-errors.ts";
 import type { Logger } from "./logger.ts";
 import { directoryIdentity, renameDirectory } from "./instance-directory.ts";
@@ -277,6 +278,7 @@ export class Memory {
   }
   async init() {
     await recoverInterruptedRestore(resolve(this.root), this.logger);
+    if (!(await exists(join(this.root, "index.json")))) await this.guardMissingIndex();
     for (const dir of ["sessions", "summaries", "personas"])
       await directory(join(this.root, dir));
     try {
@@ -439,7 +441,7 @@ export class Memory {
       this.logger.info("旧记忆迁移完成", { sessions: legacy.length, backup });
     }
     index.version = 2;
-    await atomic(join(this.root, "index.json"), JSON.stringify(index, null, 2));
+    await new ChannelReceipts(this.root, index, true).commit(atomic, this.logger);
   }
   serial<T>(fn: () => Promise<T>): Promise<T> {
     const next = this.queue.then(fn);
@@ -452,13 +454,20 @@ export class Memory {
     });
     return next;
   }
+  private async guardMissingIndex() {
+    if (await exists(join(this.root, "channel-receipts")))
+      throw Error("发现渠道回执目录但缺少 index.json，已停止创建空索引以防重复投递，请核对完整记忆备份");
+  }
   private async sessionIndex(): Promise<SessionIndex> {
     try {
       return parseSessionIndex(
         await readFile(join(this.root, "index.json"), "utf8"),
       );
     } catch (error: any) {
-      if (error.code === "ENOENT") return { version: 1, sessions: {} };
+      if (error.code === "ENOENT") {
+        await this.guardMissingIndex();
+        return { version: 1, sessions: {} };
+      }
       throw error;
     }
   }
@@ -515,13 +524,15 @@ export class Memory {
   channelRoute<T>(
     key: string,
     update: (route: any, sessions: Record<string, any>) => Promise<{ route?: any; result: T }>,
+    selection?: ReceiptSelection,
   ): Promise<T> {
     if (!/^[a-f0-9]{64}$/.test(key)) throw Error("渠道绑定键无效");
     return this.serial(async () => {
       const index = await this.sessionIndex();
       if (index.channel_routes !== undefined && (!index.channel_routes || typeof index.channel_routes !== "object" || Array.isArray(index.channel_routes)))
         throw Error("渠道回执索引损坏，请检查记忆备份");
-      const changed = await update(index.channel_routes?.[key], index.sessions);
+      const receipts = new ChannelReceipts(this.root, index);
+      const changed = await update(await receipts.route(key, selection), index.sessions);
       if (changed.route === undefined) return changed.result;
       const route = changed.route, id = safeId(route.sessionId);
       const binding = { channel: route.channel, account: route.account, peer: route.peer, owner: route.owner };
@@ -541,9 +552,8 @@ export class Memory {
         mirrors.add(id);
       }
       for (const sessionId of mirrors) await directory(this.sessionDir(sessionId));
-      index.channel_routes = { ...index.channel_routes, [key]: route };
-      // One rename commits the route, both binding ends and all deduplication receipts.
-      await atomic(join(this.root, "index.json"), JSON.stringify(index, null, 2));
+      await receipts.update(key, route);
+      await receipts.commit(atomic, this.logger);
       for (const sessionId of mirrors) {
         try {
           await atomic(join(this.sessionDir(sessionId), "session.json"), JSON.stringify(index.sessions[sessionId], null, 2));

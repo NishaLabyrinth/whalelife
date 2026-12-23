@@ -37,6 +37,11 @@ import {
 import type { Logger } from "./logger.ts";
 import { directoryIdentity, renameDirectory } from "./instance-directory.ts";
 import { routingReceipt } from "./channel-history.ts";
+import { ChannelReceipts } from "./channel-receipts.ts";
+import {
+  type ArchiveCache, ArchiveRows, archiveLines, MemoryAdminError, regularFile, withArchiveFile,
+} from "./memory-admin-rows.ts";
+export { MemoryAdminError } from "./memory-admin-rows.ts";
 import { legacyToolPreviews, MemoryEngine, validateMemoryState } from "./memory-engine.ts";
 import { diaryContext, type DiaryContext, type DiaryEntry } from "./memory-diary.ts";
 import { contextPolicy, matchingHistory, memoryWindow } from "./session-context.ts";
@@ -93,18 +98,11 @@ type Manifest = {
   bytes: number;
   includes_personas: boolean;
 };
-export class MemoryAdminError extends Error {
-  status: number;
-  constructor(message: string, status = 400) {
-    super(message);
-    this.name = "MemoryAdminError";
-    this.status = status;
-  }
-}
 const MAX_TEXT_BYTES = 1024 * 1024;
 const MAX_FACT_BYTES = 32 * 1024;
-const MAX_SESSION_BYTES = 64 * 1024 * 1024;
+const MAX_STATE_BYTES = 64 * 1024 * 1024;
 const MAX_MANIFEST_BYTES = 8 * 1024 * 1024;
+const MAX_INDEX_BYTES = 64 * 1024 * 1024;
 const BACKUP_ID = /^memory-\d{8}T\d{9}Z-[a-f0-9]{12}$/;
 const HASH = /^[a-f0-9]{64}$/;
 const digest = (value: string | Buffer) =>
@@ -183,16 +181,10 @@ async function directoryChain(path: string, create = false) {
       );
   }
 }
-async function regularFile(path: string) {
-  const info = await lstat(path);
-  if (info.isSymbolicLink() || !info.isFile() || info.nlink !== 1)
-    throw new MemoryAdminError("记忆与备份中不允许符号链接、硬链接或特殊文件");
-  return info;
-}
-async function boundedRead(path: string, maximum: number): Promise<Buffer> {
+async function boundedRead(path: string, maximum: number, message = "文件过大，请在本机查看该文件"): Promise<Buffer> {
   const info = await regularFile(path);
   if (info.size > maximum)
-    throw new MemoryAdminError("文件过大，请在本机查看该文件", 413);
+    throw new MemoryAdminError(message, 413);
   const file = await open(
     path,
     constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0),
@@ -208,11 +200,33 @@ async function boundedRead(path: string, maximum: number): Promise<Buffer> {
       throw new MemoryAdminError("文件在读取期间发生变化，请重试", 409);
     const value = await file.readFile();
     if (value.length > maximum)
-      throw new MemoryAdminError("文件过大，请在本机查看该文件", 413);
+      throw new MemoryAdminError(message, 413);
     return value;
   } finally {
     await file.close();
   }
+}
+const readIndexFile = (file: string) => boundedRead(file, MAX_INDEX_BYTES,
+  "会话索引 index.json 超过 64 MiB，请先保留完整记忆目录并重启以迁移旧回执。若仍报错，请联系维护者，勿手动删除回执。");
+
+// Session deletion must be able to preserve and verify the same large files we can browse.
+async function sessionFile(source: string, destination?: string) {
+  return withArchiveFile(source, async (input, info) => {
+    const hash = createHash("sha256"), block = Buffer.allocUnsafe(128 * 1024);
+    const out = destination ? await open(destination, "wx", 0o600) : undefined;
+    try {
+      for (let at = 0; at < info.size;) {
+        const { bytesRead } = await input.read(block, 0, Math.min(block.length, info.size - at), at);
+        if (!bytesRead) throw new MemoryAdminError("会话文件在复制期间发生变化，请重试", 409);
+        const chunk = block.subarray(0, bytesRead);
+        hash.update(chunk);
+        if (out) await out.writeFile(chunk);
+        at += bytesRead;
+      }
+      await out?.sync();
+      return { bytes: info.size, sha256: hash.digest("hex") };
+    } finally { await out?.close(); }
+  });
 }
 async function inventory(root: string) {
   await directoryChain(root);
@@ -326,10 +340,7 @@ export class MemoryAdmin {
     return target;
   }
   private async sessionIndex() {
-    const raw = await boundedRead(
-      await this.file("index.json"),
-      MAX_MANIFEST_BYTES,
-    );
+    const raw = await readIndexFile(await this.file("index.json"));
     return {
       raw,
       index: parseSessionIndex(raw.toString("utf8")),
@@ -342,7 +353,7 @@ export class MemoryAdmin {
     const content = JSON.stringify(index, null, 2) + "\n";
     try {
       await writeFile(temp, content, { flag: "wx", mode: 0o600 });
-      if (digest(await boundedRead(target, MAX_MANIFEST_BYTES)) !== revision)
+      if (digest(await readIndexFile(target)) !== revision)
         throw new MemoryAdminError("会话索引已被外部修改，请刷新后重试", 409);
       await rename(temp, target);
       return digest(content);
@@ -433,57 +444,8 @@ export class MemoryAdmin {
             file.path.startsWith(`sessions/${id}/`),
         );
         if (!ownFiles.length) throw new MemoryAdminError("会话不存在", 404);
-        const sessionPath =
-          ownFiles.find((file) => file.path.endsWith(".jsonl"))?.path ||
-          ownFiles[0].path;
-        let raw: Buffer;
-        try {
-          raw = await boundedRead(
-            await this.file(sessionPath),
-            MAX_SESSION_BYTES,
-          );
-        } catch (error: any) {
-          if (error.code === "ENOENT")
-            throw new MemoryAdminError("会话不存在", 404);
-          throw error;
-        }
-        const paths = new Set<string>([
-          ...ownFiles.map((file) => file.path),
-          `summaries/${id}.md`,
-        ]);
-        const episodeRaw = (
-          await Promise.all(
-            ownFiles
-              .filter((file) => file.path.endsWith(".jsonl"))
-              .map(async (file) =>
-                (
-                  await boundedRead(
-                    await this.file(file.path),
-                    MAX_SESSION_BYTES,
-                  )
-                ).toString("utf8"),
-              ),
-          )
-        ).join("\n");
-        for (const line of episodeRaw.split("\n")) {
-          try {
-            const record = JSON.parse(line);
-            if (
-              typeof record?.summary_id === "string" &&
-              /^p_[a-f0-9]{40}$/.test(record.summary_id)
-            )
-              paths.add(`summaries/${record.summary_id}.md`);
-            if (typeof record?.persona_revision === "string")
-              paths.add(
-                `summaries/p_${createHash("sha256")
-                  .update(id + ":" + record.persona_revision)
-                  .digest("hex")
-                  .slice(0, 40)}.md`,
-              );
-          } catch {
-            /* Keep malformed records verbatim in the trash copy. */
-          }
-        }
+        const originals = new Map(ownFiles.map(file => [file.path, file]));
+        const summaries = new Set([`summaries/${id}.md`]);
         const trashId = `session-${new Date().toISOString().replace(/[-:.]/g, "")}-${randomUUID().replaceAll("-", "").slice(0, 12)}`;
         const trashRoot = join(this.root, "trash"),
           trash = join(trashRoot, trashId);
@@ -492,29 +454,34 @@ export class MemoryAdmin {
         await mkdir(join(trash, "sessions"));
         await mkdir(join(trash, "summaries"));
         const files: StoredFile[] = [];
-        for (const path of paths) {
-          let content: Buffer;
-          try {
-            content = await boundedRead(
-              await this.file(path),
-              MAX_SESSION_BYTES,
-            );
-          } catch (error: any) {
-            if (error.code === "ENOENT" && path !== sessionPath) continue;
-            throw error;
-          }
-          if (path === sessionPath && digest(content) !== digest(raw))
-            throw new MemoryAdminError(
-              "会话文件在删除期间被外部修改，请重试",
-              409,
-            );
-          await directoryChain(dirname(join(trash, ...path.split("/"))), true);
-          await writeFile(join(trash, ...path.split("/")), content, {
-            flag: "wx",
-            mode: 0o600,
+        const preserve = async (path: string) => {
+          const source = await this.file(path), target = join(trash, ...path.split("/"));
+          const before = originals.get(path), info = await regularFile(source);
+          if (before && (before.bytes !== info.size || before.mtime !== info.mtimeMs))
+            throw new MemoryAdminError("会话文件在删除期间被外部修改，请重试", 409);
+          await directoryChain(dirname(target), true);
+          const copy = await sessionFile(source, target);
+          if ((await sessionFile(target)).sha256 !== copy.sha256)
+            throw new MemoryAdminError("垃圾箱副本校验失败，未删除原文件", 409);
+          files.push({ path, ...copy });
+          return target;
+        };
+        for (const { path } of ownFiles) {
+          const target = await preserve(path);
+          if (!path.endsWith(".jsonl")) continue;
+          await withArchiveFile(target, async (file, info) => {
+            for await (const { line } of archiveLines(file, info.size)) {
+              let record;
+              try { record = JSON.parse(line.toString("utf8")); }
+              catch { continue; } // Already preserved verbatim.
+              if (typeof record?.summary_id === "string" && /^p_[a-f0-9]{40}$/.test(record.summary_id))
+                summaries.add(`summaries/${record.summary_id}.md`);
+              if (typeof record?.persona_revision === "string")
+                summaries.add(`summaries/p_${digest(id + ":" + record.persona_revision).slice(0, 40)}.md`);
+            }
           });
-          files.push({ path, bytes: content.length, sha256: digest(content) });
         }
+        for (const { path } of tree.files) if (summaries.has(path)) await preserve(path);
         const deletedAt = new Date().toISOString();
         await writeFile(
           join(trash, "manifest.json"),
@@ -551,10 +518,7 @@ export class MemoryAdmin {
         try {
           for (const file of files) {
             const target = await this.file(file.path);
-            if (
-              digest(await boundedRead(target, MAX_SESSION_BYTES)) !==
-              file.sha256
-            )
+            if ((await sessionFile(target)).sha256 !== file.sha256)
               throw new MemoryAdminError(
                 "会话文件在删除期间被外部修改，请重试",
                 409,
@@ -565,14 +529,11 @@ export class MemoryAdmin {
         } catch (error) {
           try {
             for (const file of removed) {
-              const target = await this.file(file.path),
-                content = await boundedRead(
-                  join(trash, ...file.path.split("/")),
-                  MAX_SESSION_BYTES,
-                );
-              if (digest(content) !== file.sha256)
+              const target = await this.file(file.path), source = join(trash, ...file.path.split("/"));
+              await directoryChain(dirname(source));
+              if ((await sessionFile(source)).sha256 !== file.sha256 ||
+                  (await sessionFile(source, target)).sha256 !== file.sha256)
                 throw Error("垃圾箱副本校验失败");
-              await writeFile(target, content, { flag: "wx", mode: 0o600 });
             }
             await this.writeSessionIndex(originalIndex, tombstoneRevision);
           } catch {
@@ -677,16 +638,14 @@ export class MemoryAdmin {
       return this.readFacts();
     });
   }
-  private async sessionRows(id: string) {
+  private archiveCache: ArchiveCache = new Map();
+  private async sessionRows(id: string, offset = 0, limit = 0, query = "") {
     identifier(id);
     const paths = await this.memory.episodePaths(id),
-      items: any[] = [],
-      warnings: string[] = [];
-    let bytes = 0,
-      mtime = 0;
+      rows = new ArchiveRows(offset, limit, query);
     if (!paths.length) {
       try {
-        mtime = (
+        rows.mtime = (
           await regularFile(await this.file(`sessions/${id}/session.json`))
         ).mtimeMs;
       } catch (error: any) {
@@ -699,39 +658,9 @@ export class MemoryAdmin {
       const target = await this.file(
         relative(this.root, path).split(sep).join("/"),
       );
-      const raw = await boundedRead(target, MAX_SESSION_BYTES),
-        info = await regularFile(target),
-        lines = raw.toString("utf8").split("\n");
-      bytes += raw.length;
-      mtime = Math.max(mtime, info.mtimeMs);
-      if (bytes > MAX_SESSION_BYTES)
-        throw new MemoryAdminError("会话过大，请在本机查看", 413);
-      for (let index = 0; index < lines.length; index++) {
-        if (!lines[index].trim()) continue;
-        try {
-          const value = JSON.parse(lines[index]);
-          if (!value || typeof value !== "object" || Array.isArray(value))
-            throw Error();
-          items.push(value);
-        } catch {
-          warnings.push(
-            index === lines.length - 1
-              ? "已忽略最后一行未完成的记录"
-              : `第 ${index + 1} 行记录损坏，已跳过`,
-          );
-        }
-        if (warnings.length > 100) {
-          warnings.push("损坏记录过多，已停止读取");
-          break;
-        }
-      }
+      await rows.read(target, this.archiveCache);
     }
-    return {
-      items,
-      warnings,
-      bytes,
-      updated_at: new Date(mtime).toISOString(),
-    };
+    return rows;
   }
   catalog(options: { search?: string; offset?: number; limit?: number } = {}) {
     return this.memory.serial(async () => {
@@ -758,63 +687,32 @@ export class MemoryAdmin {
           diaryFiles.push({ path: diaryViewId(owner, diary.id), bytes: Buffer.byteLength(diary.text),
             updated_at: diary.created_at, mtime: Date.parse(diary.created_at) });
       }
-      const matched: FileEntry[] = [];
+      let matched = 0;
+      const items = [];
       for (const entry of allSessions) {
         const id = basename(entry.path, ".jsonl");
-        const name = indexSessionMeta(index, id)?.name;
-        if (
-          !query ||
-          id.toLocaleLowerCase().includes(query) ||
-          (typeof name === "string" && name.toLocaleLowerCase().includes(query))
-        ) {
-          matched.push(entry);
-          continue;
+        const value = indexSessionMeta(index, id)?.name;
+        const name = typeof value === "string" ? value : null;
+        let rows: ArchiveRows | undefined;
+        if (query && !id.toLocaleLowerCase().includes(query) &&
+            !name?.toLocaleLowerCase().includes(query)) {
+          rows = await this.sessionRows(id, 0, 0, query);
+          if (!rows.total) continue;
         }
-        const rows = await this.sessionRows(id);
-        if (
-          rows.items.some((row) =>
-            JSON.stringify(row).toLocaleLowerCase().includes(query),
-          )
-        )
-          matched.push(entry);
+        const at = matched++;
+        if (at < offset || at >= offset + limit) continue;
+        // Read at most one archive at a time and reuse the search pass for its last persona.
+        try {
+          rows ??= await this.sessionRows(id);
+        } catch (error) {
+          this.logger.warn("读取会话人格失败", { id, error });
+        }
+        items.push({
+          id, name, last_persona: rows?.last ?? null,
+          bytes: entry.bytes, updated_at: entry.updated_at,
+        });
       }
       const total = aggregate(files);
-      const items = await Promise.all(
-        matched.slice(offset, offset + limit).map(async (f) => {
-          const id = basename(f.path, ".jsonl"),
-            meta = indexSessionMeta(index, id);
-          let last: any;
-          try {
-            const rows = await this.sessionRows(id);
-            last = rows.items.findLast(
-              (row: any) =>
-                row.type === "message" &&
-                (typeof row.persona_id === "string" ||
-                  typeof row.persona_name === "string"),
-            );
-          } catch (error) {
-            this.logger.warn("读取会话人格失败", { id, error });
-          }
-          return {
-            id,
-            name: typeof meta?.name === "string" ? meta.name : null,
-            last_persona: last
-              ? {
-                  id:
-                    typeof last.persona_id === "string"
-                      ? last.persona_id
-                      : null,
-                  name:
-                    typeof last.persona_name === "string"
-                      ? last.persona_name
-                      : last.persona_id,
-                }
-              : null,
-            bytes: f.bytes,
-            updated_at: f.updated_at,
-          };
-        }),
-      );
       return {
         root: this.root,
         files: total.count,
@@ -827,7 +725,7 @@ export class MemoryAdmin {
         },
         sessions: {
           ...aggregate(allSessions),
-          total: matched.length,
+          total: matched,
           offset,
           limit,
           items,
@@ -847,13 +745,8 @@ export class MemoryAdmin {
         throw new MemoryAdminError("会话已删除，请新建会话", 410);
       const paging = page(offset, limit),
         query = searchText(search),
-        rows = await this.sessionRows(id);
-      const matched = query
-        ? rows.items.filter((row) =>
-            JSON.stringify(row).toLocaleLowerCase().includes(query),
-          )
-        : rows.items;
-      const items = matched.slice(offset, offset + limit);
+        rows = await this.sessionRows(id, offset, limit, query);
+      const { items } = rows;
       const candidates = items.flatMap(row => {
         const previews = legacyToolPreviews(row, id);
         return previews ? [{ record_id: row.id, previews }] : [];
@@ -878,10 +771,10 @@ export class MemoryAdmin {
         name: typeof meta?.name === "string" ? meta.name : null,
         items,
         tool_projections: toolProjections,
-        total: matched.length,
+        total: rows.total,
         ...paging,
         bytes: rows.bytes,
-        updated_at: rows.updated_at,
+        updated_at: new Date(rows.mtime).toISOString(),
         warnings: rows.warnings,
       };
     });
@@ -1116,8 +1009,18 @@ export class MemoryAdmin {
     const identity = await directoryIdentity(temp);
     let published = false;
     try {
-      await mkdir(join(temp, "data"));
-      const copied = await this.copyTree(this.root, join(temp, "data"));
+      const data = join(temp, "data");
+      await mkdir(data);
+      const copied = await this.copyTree(this.root, data);
+      // A missing shard would be absent from both the copy and its manifest.
+      // Compare the copied index against the hashes already computed by copyTree.
+      const index = copied.files.find(file => file.path === "index.json");
+      if (index) {
+        const snapshot = parseSessionIndex((await readIndexFile(join(data, "index.json"))).toString("utf8"));
+        new ChannelReceipts(data, snapshot).verifyBackup(copied.files);
+      } else if (copied.directories.includes("channel-receipts")) {
+        throw new MemoryAdminError("渠道回执缺少索引，无法建立完整备份");
+      }
       const manifest: Manifest = {
         version: 1,
         id,
@@ -1240,7 +1143,7 @@ export class MemoryAdmin {
     const label = (value: any) => typeof value === "string" && value.trim() && value.length <= 200 && !/[\u0000-\u001f]/.test(value);
     if (index.channel_routes !== undefined && !object(index.channel_routes))
       throw new MemoryAdminError("渠道回执索引损坏，不能安全恢复记忆");
-    const routes: Record<string, any> = structuredClone(index.channel_routes ?? {});
+    const routes: Record<string, any> = { ...index.channel_routes };
     const bindings = new Map<string, { id: string; binding: any; meta: any }>();
     for (const id of Object.keys(index.sessions)) {
       const meta = indexSessionMeta(index, id);
@@ -1309,9 +1212,12 @@ export class MemoryAdmin {
   }
   private async retainChannelReceipts(staged: Memory) {
     const readIndex = async (memory: Memory) => parseSessionIndex(
-      (await boundedRead(join(memory.root, "index.json"), MAX_SESSION_BYTES)).toString("utf8"),
+      (await readIndexFile(join(memory.root, "index.json"))).toString("utf8"),
     );
     const currentIndex = await readIndex(this.memory), stagedIndex = await readIndex(staged);
+    const stagedReceipts = new ChannelReceipts(staged.root, stagedIndex);
+    await new ChannelReceipts(this.memory.root, currentIndex).expand();
+    await stagedReceipts.expand();
     const current = await this.channelSnapshot(this.memory, currentIndex);
     const restored = await this.channelSnapshot(staged, stagedIndex);
     for (const [key, live] of Object.entries(current)) {
@@ -1343,7 +1249,7 @@ export class MemoryAdmin {
     stagedIndex.channel_routes = restored;
     // Validate the selected sent records and retained members together before committing.
     await this.channelSnapshot(staged, stagedIndex);
-    await atomic(join(staged.root, "index.json"), JSON.stringify(stagedIndex, null, 2));
+    await stagedReceipts.commit(atomic, this.logger);
     for (const id of mirrors) {
       await directoryChain(staged.sessionDir(id), true);
       await atomic(join(staged.sessionDir(id), "session.json"), JSON.stringify(stagedIndex.sessions[id], null, 2));
@@ -1357,7 +1263,7 @@ export class MemoryAdmin {
     // Restore already owns the live write queue. Only read the current ledger.
     let live;
     try {
-      live = JSON.parse((await boundedRead(await this.file(path), MAX_SESSION_BYTES)).toString("utf8"));
+      live = JSON.parse((await boundedRead(await this.file(path), MAX_STATE_BYTES)).toString("utf8"));
     } catch (error: any) {
       if (error.code !== "ENOENT" && !(error instanceof SyntaxError)) throw error;
     }
@@ -1427,7 +1333,7 @@ export class MemoryAdmin {
             )
               continue;
             const file = join(stage, ...entry.path.split("/"));
-            const state = JSON.parse((await boundedRead(file, MAX_SESSION_BYTES)).toString("utf8"));
+            const state = JSON.parse((await boundedRead(file, MAX_STATE_BYTES)).toString("utf8"));
             validateMemoryState(state);
             await this.protectRestoredDiary(entry.path, file, state);
           }
