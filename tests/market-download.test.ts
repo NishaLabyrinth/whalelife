@@ -46,7 +46,7 @@ test("catalog and registry use official GitHub Contents only on transport failur
   for (const file of ["catalog.json", "official-releases.json"] as const) {
     const visited: string[] = [];
     const data = await marketMetadata(file, signal, async (input, init, purpose) => {
-      assert.equal(purpose, undefined);
+      assert.equal(purpose, "public-download");
       visited.push(String(input));
       assert.equal(init?.credentials, "omit");
       assert.equal(init?.redirect, "error");

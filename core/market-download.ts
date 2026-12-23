@@ -38,7 +38,7 @@ export async function marketMetadata(file: "catalog.json" | "official-releases.j
   signal.throwIfAborted();
   let response: Response | undefined;
   try {
-    response = await request(market + file, { ...options, signal: AbortSignal.any([signal, AbortSignal.timeout(3_500)]) });
+    response = await request(market + file, { ...options, signal: AbortSignal.any([signal, AbortSignal.timeout(3_500)]) }, "public-download");
     if (response.status < 500) return await bytes(response, limit);
     await response.body?.cancel();
   } catch (error) {
@@ -48,7 +48,7 @@ export async function marketMetadata(file: "catalog.json" | "official-releases.j
   signal.throwIfAborted();
   return bytes(await request(api + file + "?ref=main", {
     ...options, signal, headers: { Accept: "application/vnd.github.raw+json" },
-  }), limit);
+  }, "public-download"), limit);
 }
 
 // The digest comes from the trusted catalog/registry, never from the download service.

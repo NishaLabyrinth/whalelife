@@ -34,7 +34,7 @@ test("release checks read a tag-bound manifest from GitHub release assets and co
   const visited: string[] = [];
   let signal: AbortSignal | null | undefined;
   const found = await latestHostRelease("0.9.30", async (input, init, purpose) => {
-    assert.equal(purpose, undefined);
+    assert.equal(purpose, "public-download");
     const address = String(input);
     visited.push(address);
     assert.equal(init?.redirect, "manual");

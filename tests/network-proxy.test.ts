@@ -9,6 +9,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
 import { boot } from "../core/index.ts";
+import { latestHostRelease } from "../core/host-release.ts";
 import { withModelResponse } from "../core/model-http.ts";
 import { bypassProxy, configureNetworkProxy, dispatcherFor, networkFetch, normalizeProxyURL, parseNoProxy, redactProxyURL, summary, testProxyConnection, validateNetworkProxy } from "../core/network-proxy.ts";
 import { temporaryDirectory } from "./temporary-directory.ts";
@@ -429,4 +430,34 @@ test("真实代理拒连时只有公开下载 GET 回退，连接测试报告原
   assert.equal(result.mode, "proxy");
   assert.equal((await testProxyConnection("bad target", 3000, candidate)).ok, false);
   assert.deepEqual(calls, [true, false, true, true, true]);
+});
+
+
+test("本体更新检查的清单请求标为公开下载：代理拒连时回退直连", async t => {
+  const repo = "https://github.com/iinukami/whalelife";
+  const version = "0.10.0";
+  const tagged = repo + "/releases/download/v" + version + "/whalelife-update.json";
+  const latest = repo + "/releases/latest/download/whalelife-update.json";
+  const manifest = { format: 1, version, size: 100, sha256: "a".repeat(64) };
+  let dispatched = 0, direct = 0;
+  t.after(() => { configureNetworkProxy(undefined, {}); });
+  t.mock.method(globalThis, "fetch", async (input: any, init: any) => {
+    if (init?.dispatcher) { dispatched++; throw new TypeError("fetch failed", { cause: { code: "ECONNREFUSED" } }); }
+    direct++;
+    const address = String(input);
+    if (address === latest) return Response.redirect(tagged);
+    if (address === tagged) return Response.json(manifest);
+    throw Error("unexpected request: " + address);
+  });
+  configureNetworkProxy({ enabled: true, url: "127.0.0.1:9", direct_fallback: true }, {});
+  const found = await latestHostRelease("0.9.30");
+  assert.equal(found?.version, version);
+  assert.equal(dispatched, 2);
+  assert.equal(direct, 2);
+  // 开关关闭时仍只试代理（旧行为）。
+  configureNetworkProxy({ enabled: true, url: "127.0.0.1:9" }, {});
+  dispatched = direct = 0;
+  await assert.rejects(latestHostRelease("0.9.30"), (error: any) => error.message === "fetch failed");
+  assert.equal(dispatched, 2);
+  assert.equal(direct, 0);
 });
