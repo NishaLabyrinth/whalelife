@@ -2266,9 +2266,39 @@ window.WHALELIFE_CATALOG = {
       "dependencies": [],
       "collected": "2026-12-20",
       "stars": 0,
-      "version": "0.4.19",
-      "installation": "https://github.com/xueheyezi/whalelife-plugin-whale-song/blob/ccc8369e904aceb71fa1ba9799c34e8315d2ccfb/README.md",
+      "version": "0.4.22",
+      "installation": "https://github.com/xueheyezi/whalelife-plugin-whale-song/blob/55960c144645db911bd11b9595d7f04a2be54365/README.md",
       "verifiedReleases": [
+        {
+          "version": "0.4.22",
+          "hostRange": "0.1.29",
+          "platform": "win32",
+          "arch": "x64",
+          "assetUrl": "https://github.com/xueheyezi/whalelife-plugin-whale-song/releases/download/v0.4.22/whale-song-0.4.22.wlpkg.gz",
+          "sizeBytes": 1199013,
+          "sha256": "1aa1de902d394ac8b04e0ed9a5327dfcb7a34ef904ca2cdd88d37252b5a9ee40",
+          "dependencies": {}
+        },
+        {
+          "version": "0.4.22",
+          "hostRange": "0.1.29",
+          "platform": "linux",
+          "arch": "x64",
+          "assetUrl": "https://github.com/xueheyezi/whalelife-plugin-whale-song/releases/download/v0.4.22/whale-song-0.4.22.wlpkg.gz",
+          "sizeBytes": 1199013,
+          "sha256": "1aa1de902d394ac8b04e0ed9a5327dfcb7a34ef904ca2cdd88d37252b5a9ee40",
+          "dependencies": {}
+        },
+        {
+          "version": "0.4.22",
+          "hostRange": "0.1.29",
+          "platform": "linux",
+          "arch": "arm64",
+          "assetUrl": "https://github.com/xueheyezi/whalelife-plugin-whale-song/releases/download/v0.4.22/whale-song-0.4.22.wlpkg.gz",
+          "sizeBytes": 1199013,
+          "sha256": "1aa1de902d394ac8b04e0ed9a5327dfcb7a34ef904ca2cdd88d37252b5a9ee40",
+          "dependencies": {}
+        },
         {
           "version": "0.4.19",
           "hostRange": "0.1.29",
@@ -2535,6 +2565,31 @@ window.WHALELIFE_CATALOG = {
       ],
       "version": "0.3.15",
       "installation": "https://github.com/SSSSmallSlimeSmile/whalelife-community-voice-cover/blob/dde5248c31b0420f02dace7999c51d41fbb6d245/README.md"
+    },
+    {
+      "id": "adventure",
+      "author": "asd806384376",
+      "name": "文字冒险",
+      "description": "按 QQ 号分别保存文字冒险进度，支持多种题材、D100 判定、自然语言指令、存档与闲置清理。",
+      "repository": "https://github.com/asd806384376/whalelife-plugin-adventure",
+      "feedback": "https://github.com/asd806384376/whalelife-plugin-adventure/issues",
+      "dependencies": [],
+      "collected": "2026-12-23",
+      "stars": 0,
+      "version": "0.1.4",
+      "installation": "https://github.com/asd806384376/whalelife-plugin-adventure/blob/ccbaaa8e0da4ff6e24cee2694fbb5c4c17d06d54/README.md",
+      "verifiedReleases": [
+        {
+          "version": "0.1.4",
+          "hostRange": "0.1.26",
+          "platform": "win32",
+          "arch": "x64",
+          "assetUrl": "https://github.com/asd806384376/whalelife-plugin-adventure/releases/download/v0.1.4/adventure-0.1.4.wlpkg.gz",
+          "sizeBytes": 197811,
+          "sha256": "56c9eeda843d8193daaf992497ff63dabb0defd29fa8a47783ff40f60cb99a79",
+          "dependencies": {}
+        }
+      ]
     }
   ]
 };
