@@ -164,9 +164,14 @@ function connectionFailureCode(error: unknown): string | undefined {
 }
 
 /** 允许回退的条件：用户显式打开 direct_fallback、调用方标明用途是公开下载、无请求体的 GET/HEAD、未取消。 */
-function canFallbackDirect(error: unknown, init: RequestInit, purpose?: NetworkPurpose) {
+function canFallbackDirect(error: unknown, url: string, init: RequestInit, purpose?: NetworkPurpose) {
   if (state?.directFallback !== true || purpose !== "public-download") return undefined;
   if (init.signal?.aborted || init.body != null || !/^(GET|HEAD)$/i.test(init.method ?? "GET")) return undefined;
+  const target = new URL(url);
+  if (target.username || target.password || init.credentials === "include") return undefined;
+  // 只允许公开附件下载使用的协商头，避免误标的请求把自定义令牌等带出代理。
+  for (const name of new Headers(init.headers).keys())
+    if (name !== "accept" && name !== "accept-encoding") return undefined;
   return connectionFailureCode(error);
 }
 
@@ -180,10 +185,14 @@ export async function networkFetch(input: string | URL, init: RequestInit = {}, 
   const proxy = state?.url ?? "";
   const url = String(input);
   const options = { ...init };
+  // 固定两次发送使用的请求头，避免等待代理时调用方修改鉴权信息。
+  if (purpose === "public-download" && init.headers) options.headers = new Headers(init.headers);
   try {
     return await fetch(url, { ...options, dispatcher } as RequestInit);
   } catch (error) {
-    const code = canFallbackDirect(error, options, purpose);
+    // 新配置只能授权新请求。旧分发器的响应仍可正常读完。
+    if (dispatcher !== agent) throw error;
+    const code = canFallbackDirect(error, url, options, purpose);
     if (!code) throw error;
     noticeDirectFallback(url, proxy, code);
     return fetch(url, options);

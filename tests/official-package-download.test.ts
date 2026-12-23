@@ -3,6 +3,8 @@ import { createHash } from "node:crypto";
 import { mkdir, readFile, readdir, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
+import { configureNetworkProxy, networkFetch } from "../core/network-proxy.ts";
+import { withModelResponse } from "../core/model-http.ts";
 import { ensureOfficialPackage } from "../core/official-package-download.ts";
 import { temporaryDirectory } from "./temporary-directory.ts";
 
@@ -13,6 +15,37 @@ const asset = { sha256, sizeBytes: Buffer.byteLength(bytes), repository, assetUr
 const cdn = "https://release-assets.githubusercontent.com/github-production-release-asset/100/fixture?signature=temporary";
 const cacheDir = (root: string) => join(root, ".artifacts", "official-packages");
 const archiveName = sha256 + ".wlpkg.gz";
+
+test("公开包及 CDN 各自受回退开关约束，模型列表和普通请求始终只走代理", async t => {
+  const routes: string[] = [];
+  t.after(() => { configureNetworkProxy(undefined, {}); });
+  t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit & { dispatcher?: unknown }) => {
+    routes.push((init.dispatcher ? "proxy " : "direct ") + url);
+    if (init.dispatcher) throw new TypeError("fetch failed", { cause: { code: "ECONNREFUSED" } });
+    if (url === asset.assetUrl) return Response.redirect(cdn);
+    return new Response(bytes);
+  });
+  const provider = { base_url: "https://models.example/v1", api_key: "synthetic", timeout_seconds: 5, proxy_url: "" };
+  for (const flags of [{}, { direct_fallback: false }, { direct_fallback: true }]) {
+    configureNetworkProxy({ enabled: true, url: "127.0.0.1:9", ...flags }, {});
+    const root = await temporaryDirectory("whale-official-download-");
+    const download = ensureOfficialPackage(root, asset);
+    if (flags.direct_fallback) {
+      await download;
+      assert.deepEqual(routes, ["proxy " + asset.assetUrl, "direct " + asset.assetUrl, "proxy " + cdn, "direct " + cdn]);
+      assert.equal(await readFile(join(cacheDir(root), archiveName), "utf8"), bytes);
+    } else {
+      await assert.rejects(download);
+      assert.deepEqual(routes, ["proxy " + asset.assetUrl]);
+      assert.deepEqual(await readdir(cacheDir(root)), []);
+    }
+    routes.length = 0;
+    await assert.rejects(withModelResponse(provider, "/models", undefined, r => r.text()), { status: 502 });
+    for (const method of ["GET", "HEAD"]) await assert.rejects(networkFetch(asset.assetUrl, { method }));
+    assert.deepEqual(routes, ["proxy " + provider.base_url + "/models", "proxy " + asset.assetUrl, "proxy " + asset.assetUrl]);
+    routes.length = 0;
+  }
+});
 
 test("concurrent installations fetch one release, follow the GitHub CDN and reuse the verified cache offline", async t => {
   const root = await temporaryDirectory("whale-official-download-");

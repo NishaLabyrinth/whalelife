@@ -45,7 +45,8 @@ test("catalog and registry use official GitHub Contents only on transport failur
   configureDownloadSources({ download_mode: "custom", mirror_url: "https://not-an-authority.example" });
   for (const file of ["catalog.json", "official-releases.json"] as const) {
     const visited: string[] = [];
-    const data = await marketMetadata(file, signal, async (input, init) => {
+    const data = await marketMetadata(file, signal, async (input, init, purpose) => {
+      assert.equal(purpose, undefined);
       visited.push(String(input));
       assert.equal(init?.credentials, "omit");
       assert.equal(init?.redirect, "error");
@@ -81,7 +82,8 @@ test("inventory and icon bytes must match the trusted digest even on fallback", 
     const digest = hash(data);
     const visited: string[] = [];
     const file = kind === "icon" ? "assets/community-icons/" + digest + ".png" : "inventories/" + digest + ".json";
-    assert.deepEqual(await marketAsset(kind, digest, signal, async (input, init) => {
+    assert.deepEqual(await marketAsset(kind, digest, signal, async (input, init, purpose) => {
+      assert.equal(purpose, "public-download");
       visited.push(String(input));
       assert.equal(init?.redirect, "error");
       if (visited.length === 1) return new Response("bad");

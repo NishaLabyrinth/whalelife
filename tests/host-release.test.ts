@@ -33,7 +33,8 @@ test("release checks read a tag-bound manifest from GitHub release assets and co
   const cdn = "https://release-assets.githubusercontent.com/example";
   const visited: string[] = [];
   let signal: AbortSignal | null | undefined;
-  const found = await latestHostRelease("0.9.30", async (input, init) => {
+  const found = await latestHostRelease("0.9.30", async (input, init, purpose) => {
+    assert.equal(purpose, undefined);
     const address = String(input);
     visited.push(address);
     assert.equal(init?.redirect, "manual");
@@ -155,7 +156,8 @@ test("build two identical releases from tracked source and extract a working ind
   const bytes = await readFile(join(out1, filename));
   assert.deepEqual(bytes, await readFile(join(out2, filename)));
   assert.deepEqual(await readFile(join(out1, "whalelife-update.json")), await readFile(join(out2, "whalelife-update.json")));
-  await stageHostRelease(release(bytes), unpacked, async (input, init) => {
+  await stageHostRelease(release(bytes), unpacked, async (input, init, purpose) => {
+    assert.equal(purpose, "public-download");
     assert.equal(init?.redirect, "manual");
     if (String(input) === assetURL) return Response.redirect("https://release-assets.githubusercontent.com/sample");
     assert.equal(String(input), "https://release-assets.githubusercontent.com/sample");

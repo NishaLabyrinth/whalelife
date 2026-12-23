@@ -357,6 +357,36 @@ test("the settings panel renders the proxy switch, address fields and a connecti
   assert.match(proxied, /经代理 http:\/\/127\.0\.0\.1:7890/);
 });
 
+test("单独勾选直连回退计入未保存草稿，并随网络设置提交", async t => {
+  const ui = await import(new URL("../core/ui/network-settings.js", import.meta.url).href);
+  const settings = { enabled: true, url: "http://127.0.0.1:9", no_proxy: "", download_mode: "github", direct_fallback: false };
+  const posts: any[] = [];
+  t.mock.method(globalThis, "fetch", async (path: string, init: RequestInit) => {
+    if (init.body) posts.push(JSON.parse(String(init.body)));
+    if (path.endsWith("/test")) return Response.json({ ok: false, mode: "proxy", ms: 2 });
+    return Response.json({ revision: "r1", settings: { ...settings, ...posts.at(-1) } });
+  });
+  const handlers: Record<string, () => Promise<void>> = {};
+  const fields: Record<string, any> = {
+    "#network-direct-fallback": { checked: false }, "#network-proxy-enabled": { checked: true, addEventListener() {} },
+    "#network-download-mode": { value: "github", addEventListener() {} }, "#network-proxy-url": { value: settings.url },
+    "#network-mirror-url": { value: "" }, "#network-proxy-no-proxy": { value: "" },
+  };
+  for (const id of ["[data-proxy-test]", "[data-proxy-save]"])
+    fields[id] = { addEventListener: (_: string, fn: () => Promise<void>) => { handlers[id] = fn; } };
+  const panel = { innerHTML: "", closest: () => null, querySelector: (s: string) => fields[s] };
+  const app = { content: { querySelector: () => panel }, networkSettings: { expanded: true }, toast() {} };
+  await ui.bindNetworkSettings(app);
+  fields["#network-direct-fallback"].checked = true;
+  await handlers["[data-proxy-test]"]();
+  assert.match(panel.innerHTML, /按当前填写，尚未保存/);
+  assert.match(panel.innerHTML, /id="network-direct-fallback"[^>]*checked/);
+  assert.equal(Object.hasOwn(posts[0], "direct_fallback"), false);
+  await handlers["[data-proxy-save]"]();
+  assert.deepEqual(posts[1], { revision: "r1", ...settings, direct_fallback: true });
+  assert.match(panel.innerHTML, /id="network-direct-fallback"[^>]*checked/);
+});
+
 test("直连回退开关默认关闭，单独保存即时生效，旧配置不自动开启", async t => {
   const root = await temporaryDirectory("whale-direct-fallback-");
   const file = join(root, "config/config.json");
@@ -373,13 +403,16 @@ test("直连回退开关默认关闭，单独保存即时生效，旧配置不�
   assert.equal(first.settings.direct_fallback, false);
   assert.equal(first.effective.directFallback, false);
   assert.equal(Object.hasOwn(JSON.parse(await readFile(file, "utf8")).network, "direct_fallback"), false);
-  const on = await network({ revision: first.revision, direct_fallback: true });
+  const legacy = await network({ revision: first.revision, no_proxy: "old.example", direct_fallback: false });
+  assert.equal(Object.hasOwn(JSON.parse(await readFile(file, "utf8")).network, "direct_fallback"), false);
+  const on = await network({ revision: legacy.revision, direct_fallback: true });
   assert.equal(on.settings.direct_fallback, true);
   assert.equal(on.effective.directFallback, true);
   assert.equal(JSON.parse(await readFile(file, "utf8")).network.direct_fallback, true);
   const off = await network({ revision: on.revision, direct_fallback: false });
   assert.equal(off.settings.direct_fallback, false);
   assert.equal(off.effective.directFallback, false);
+  assert.equal(JSON.parse(await readFile(file, "utf8")).network.direct_fallback, false);
   await network({ revision: off.revision, direct_fallback: "yes" }, 400);
   assert.equal((await network()).settings.direct_fallback, false);
 });

@@ -327,6 +327,12 @@ test("回退只认公开下载的无体 GET/HEAD 与明确的连接错误码", a
     await single({ method: "POST", body: new ReadableStream() }, "public-download");
     await single({ method: "DELETE" }, "public-download");
     await single({ body: "invalid GET" }, "public-download");
+    // 即使误标为公开下载，用户凭据也不能随直连重发。
+    for (const headers of [{ Authorization: "Bearer fake" }, new Headers({ cookie: "fake=1" }),
+      [["Proxy-Authorization", "fake"]], { "X-API-Key": "fake" }] as HeadersInit[])
+      await single({ headers }, "public-download");
+    await single({ credentials: "include" }, "public-download");
+    await single({}, "public-download", "https://user:fake@target.example/file");
     // 已取消的请求不回退。
     abort = new AbortController();
     await single({ signal: abort.signal }, "public-download");
@@ -352,9 +358,31 @@ test("回退只认公开下载的无体 GET/HEAD 与明确的连接错误码", a
     assert.equal(warnings.length, 1);
     assert.match(warnings[0], /ECONNREFUSED.*target.example/);
     assert.doesNotMatch(warnings[0], /private/);
+    failure = new TypeError("fetch failed", { cause: new AggregateError([{ code: "ENETUNREACH" }, { code: "ECONNREFUSED" }]) });
+    calls.length = 0;
+    await assert.rejects(networkFetch(url, {}, "public-download"), failure);
+    assert.deepEqual(calls.map(Boolean), [true, false]);
   } finally {
     configureNetworkProxy(undefined, {});
   }
+});
+
+test("代理切换期间失败的旧请求不能借用新设置直连", async t => {
+  t.after(() => { configureNetworkProxy(undefined, {}); });
+  const error = new TypeError("fetch failed", { cause: { code: "ECONNREFUSED" } });
+  const calls: boolean[] = [];
+  t.mock.method(globalThis, "fetch", async (_url: string, init: any) => {
+    calls.push(Boolean(init.dispatcher));
+    throw error;
+  });
+  const settings = { enabled: true, url: "127.0.0.1:9" };
+  for (const direct_fallback of [false, true]) {
+    configureNetworkProxy({ ...settings, direct_fallback }, {});
+    const request = networkFetch("https://target.invalid/file", {}, "public-download");
+    configureNetworkProxy({ ...settings, direct_fallback: !direct_fallback }, {});
+    await assert.rejects(request, e => e === error);
+  }
+  assert.deepEqual(calls, [true, true]);
 });
 
 test("切换代理不截断已返回的流，读完后旧隧道释放", { timeout: 5000 }, async (t) => {
