@@ -74,6 +74,19 @@ export class Runtime {
       await Promise.allSettled([...this.records.values()].map((record) => record.execution?.close()));
     };
   }
+  get globalCallTimeoutMs() { return this.processOptions.callTimeoutMs; }
+  /** 单插件的调用时长覆盖（毫秒）：只影响之后 reload 起来的插件进程，已运行的不变。 */
+  setPluginCallTimeouts(callTimeouts: Record<string, number>) {
+    this.processOptions = pluginRuntimeOptions({ ...this.processOptions, callTimeouts: { ...callTimeouts } });
+  }
+  /** 各插件进程当前实际使用的调用时长（毫秒）：只在活动中的扩展插件上存在。 */
+  activeCallTimeouts(): Record<string, number> {
+    const result: Record<string, number> = {};
+    for (const record of this.records.values())
+      if (!record.manifest.builtin && record.status === "active" && typeof record.callTimeoutMs === "number")
+        result[record.id] = record.callTimeoutMs;
+    return result;
+  }
   list() {
     return [...this.records.values()].map(
       ({ id, manifest, status, error }) => ({ ...manifest, id, status, error,
@@ -262,8 +275,11 @@ export class Runtime {
   ) {
     if (this.closing) throw Error("核心正在关闭");
     if (this.records.get(id)?.status === "active") return this.records.get(id);
+    const { callTimeouts, ...options } = this.processOptions;
+    const callTimeoutMs = Object.hasOwn(callTimeouts, id) ? callTimeouts[id] : options.callTimeoutMs;
     const record: any = {
       id,
+      callTimeoutMs,
       manifest,
       parent,
       dir,
@@ -358,7 +374,7 @@ export class Runtime {
                 return native.effect(() => dispose);
               },
             }) };
-          if (name === "sessions") facade = value.plugin(id, controller.signal);
+          if (name === "sessions") facade = value.plugin(id, controller.signal, callTimeoutMs);
           Object.freeze(facade); facades.set(name, facade); return facade;
         }
         return value;
@@ -568,7 +584,7 @@ export class Runtime {
       try {
         for (const name of manifest.depends ?? []) get(name);
         if (isolated) {
-          const execution = new PluginProcess(id, ctx, this.processOptions, (error) => {
+          const execution = new PluginProcess(id, ctx, { ...options, callTimeoutMs }, (error) => {
             if (this.records.get(id) !== record || controller.signal.aborted) return;
             fail(error);
             void this.stop(id, true).catch((cleanup) => this.logger.error("故障插件清理失败", { id, error: cleanup }));
@@ -634,7 +650,7 @@ export class Runtime {
     })();
     return record.stopping;
   }
-  async action(id: string, action: string) {
+  async action(id: string, action: string, options?: { onlyIfActive?: boolean }) {
     this.packageSignal.throwIfAborted();
     return this.serial(async () => {
       if (this.closing) throw Error("核心正在关闭");
@@ -644,6 +660,9 @@ export class Runtime {
       if (record?.manifest.builtin) throw Error("内置插件不可管理");
       if (!["stop", "start", "reload"].includes(action)) throw Error("操作无效");
       await this.pluginState.load();
+      // 排队时看到的活动状态可能已被先执行的停用操作改变。
+      if (action === "reload" && options?.onlyIfActive &&
+          (record.status !== "active" || !this.pluginState.enabled(id))) return;
       if (action === "stop") {
         await this.pluginState.setEnabled(id, false);
         return this.stop(id);

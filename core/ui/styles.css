@@ -1163,6 +1163,37 @@ input.pref-toggle[type="checkbox"] {
 }
 .store-launch .icon { width: 21px; height: 21px; }
 .plugin-heading-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px; }
+.plugin-timeouts { min-width: 0; }
+.plugin-timeouts > .hint { margin: 0 0 12px; }
+.plugin-timeouts h3 { margin: 18px 0 4px; font-size: 13px; }
+.plugin-timeouts h3 + .hint { margin: 0 0 4px; }
+.plugin-timeout-filter { display: flex; align-items: center; gap: 10px; margin-top: 18px; }
+.plugin-timeouts .plugin-timeout-filter h3 { margin: 0; flex: 1 1 auto; }
+.plugin-timeout-filter + .hint { margin: 0 0 4px; }
+#plugin-timeout-search { flex: 0 1 220px; min-width: 0; padding: 6px 10px; font-size: 12px; }
+.plugin-timeout-item[hidden] { display: none; }
+#plugin-timeout-nomatch { margin: 10px 0 0; }
+.plugin-timeout-row { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-top: 8px; }
+.plugin-timeout-list { display: grid; gap: 2px; margin-top: 8px; max-height: 42vh; overflow-y: auto; overflow-x: hidden; }
+.plugin-timeout-item { display: grid; grid-template-columns: minmax(0, 1fr) 140px 96px; align-items: center; gap: 10px; padding: 6px 0; border-top: 1px solid var(--line); }
+.plugin-timeout-name { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.plugin-timeout-name strong { line-height: 1.35; overflow-wrap: anywhere; }
+.plugin-timeout-name code { font-size: 10px; color: var(--muted); overflow-wrap: anywhere; }
+.plugin-timeout-live { overflow-wrap: anywhere; }
+.plugin-timeout-live:empty { display: none; }
+.plugin-timeout-item input { width: 100%; min-width: 0; padding: 8px 10px; }
+.plugin-timeout-item .btn { white-space: nowrap; width: 100%; }
+@media (max-width: 520px) {
+  .plugin-timeout-item { grid-template-columns: minmax(0, 1fr) 96px 92px; }
+  .plugin-timeout-filter { flex-wrap: wrap; }
+  #plugin-timeout-search { flex: 1 1 100%; }
+}
+@media (max-width: 420px) {
+  .plugin-timeout-item { grid-template-columns: minmax(0, 1fr) 96px; gap: 5px 10px; }
+  .plugin-timeout-name { grid-column: 1 / -1; }
+}
+#plugin-timeout-status { min-height: 1.4em; margin-top: 10px; }
+#plugin-timeout-status.error { color: #be4c60; }
 [data-marketplace-toggle][aria-expanded="true"] { color: var(--accent); background: var(--accent-soft); }
 [data-marketplace-count]:empty { display: none; }
 [data-marketplace-count] {
@@ -2216,6 +2247,70 @@ dialog {
   padding: 0;
   color: var(--text);
 }
+dialog:has(.plugin-timeouts) {
+  width: min(780px, calc(100vw - 32px));
+}
+/* 只让插件列表自己滚动，外框不出滚动条；同时给拖动/拉伸留出 flex 布局 */
+dialog:has(.plugin-timeouts)[open] {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+dialog:has(.plugin-timeouts) #dialog-content,
+dialog:has(.plugin-timeouts) #dialog-form {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+dialog:has(.plugin-timeouts) .dialog-head,
+dialog:has(.plugin-timeouts) .dialog-foot {
+  flex: none;
+}
+dialog:has(.plugin-timeouts) .dialog-body {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  /* 通常列表自己滚、外层不出滚动条；只有窗口太矮或内容放不下时这里兜底滚动。 */
+  overflow: hidden auto;
+}
+dialog:has(.plugin-timeouts) .plugin-timeouts {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+dialog:has(.plugin-timeouts) .plugin-timeouts > * {
+  flex: none;
+}
+dialog:has(.plugin-timeouts) .plugin-timeout-list {
+  flex: 1 1 auto;
+  min-height: 140px;
+  max-height: none;
+  overflow-y: auto;
+}
+dialog:has(.plugin-timeouts) .dialog-head {
+  cursor: grab;
+  user-select: none;
+}
+dialog:has(.plugin-timeouts) .dialog-head:active {
+  cursor: grabbing;
+}
+.plugin-timeout-grip {
+  position: absolute;
+  right: 2px;
+  bottom: 2px;
+  width: 20px;
+  height: 20px;
+  cursor: nwse-resize;
+  touch-action: none;
+  border-bottom-right-radius: 15px;
+  background:
+    linear-gradient(135deg, transparent 0 46%, var(--muted) 46% 52%, transparent 52% 64%, var(--muted) 64% 70%, transparent 70%);
+  opacity: .55;
+}
+.plugin-timeout-grip:hover { opacity: 1; }
 dialog::backdrop {
   background: #20223650;
   backdrop-filter: blur(3px);
