@@ -234,3 +234,46 @@ test("启动时遇到无法创建的代理配置仍能启动并按直连运行",
     configureNetworkProxy(undefined, {});
   }
 });
+
+test("代理连不上时 networkFetch 回退直连一次，取消时不重试", async (t) => {
+  const seen: any[] = [];
+  let proxyFails = true;
+  let directFails = false;
+  t.mock.method(globalThis, "fetch", async (_input: any, init: any) => {
+    seen.push(init?.dispatcher);
+    if (init?.signal?.aborted) throw new DOMException("This operation was aborted", "AbortError");
+    if (init?.dispatcher) {
+      if (proxyFails) throw new TypeError("fetch failed");
+      return new Response("proxy", { status: 200 });
+    }
+    if (directFails) throw new TypeError("fetch failed");
+    return new Response("direct", { status: 200 });
+  });
+  try {
+    configureNetworkProxy({ enabled: true, url: "http://127.0.0.1:9" }, {});
+    // 设置优先：第一次走代理；代理连不上，就回退直连再试一次。
+    const viaDirect = await networkFetch("https://gh-proxy.org/example");
+    assert.equal(await viaDirect.text(), "direct");
+    assert.deepEqual(seen.length, 2);
+    assert.notEqual(seen[0], undefined);
+    assert.equal(seen[1], undefined);
+    // 直连也失败：只试两次，不无限回退，错误照原样抛出。
+    seen.length = 0;
+    directFails = true;
+    await assert.rejects(networkFetch("https://gh-proxy.org/example"), TypeError);
+    assert.equal(seen.length, 2);
+    // 调用方已取消：不再直连重试。
+    seen.length = 0;
+    directFails = false;
+    await assert.rejects(networkFetch("https://gh-proxy.org/example", { signal: AbortSignal.abort() }));
+    assert.equal(seen.length, 1);
+    // 代理正常：不发第二次请求。
+    seen.length = 0;
+    proxyFails = false;
+    const viaProxy = await networkFetch("https://gh-proxy.org/example");
+    assert.equal(await viaProxy.text(), "proxy");
+    assert.equal(seen.length, 1);
+  } finally {
+    configureNetworkProxy(undefined, {});
+  }
+});

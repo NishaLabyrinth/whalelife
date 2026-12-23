@@ -126,10 +126,32 @@ export function dispatcherFor(input: string | URL) {
 
 export type NetworkFetch = (input: string | URL, init?: RequestInit) => Promise<Response>;
 
-/** 所有主干出网请求的统一入口：开启代理时附带分发器，否则与直接 fetch 等价。 */
+let fallbackNoticeAt = 0;
+
+/** 代理在连接层失败时提示一次（一分钟内不重复刷）；只写主机名，不带地址里的凭据。 */
+function noticeDirectFallback(input: string | URL, error: unknown) {
+  const now = Date.now();
+  if (now - fallbackNoticeAt < 60_000) return;
+  fallbackNoticeAt = now;
+  let host = "";
+  try { host = new URL(String(input)).host; } catch { host = String(input).slice(0, 80); }
+  const code = (error as { cause?: { code?: string } })?.cause?.code ?? "连接失败";
+  console.warn(`出网代理连不上（${redactProxyURL(state?.url ?? "")}，${code}），本请求改直连：${host}`);
+}
+
+/** 所有主干出网请求的统一入口：开启代理时附带分发器，否则与直接 fetch 等价。
+ *  代理走不通（代理程序没在听、端口变了、被拒）时回退直连再试一次：设置优先，不行才回退。
+ *  只在连接层重试（fetch 以 TypeError 拒绝）；调用方已取消就不重试，HTTP 状态错误照旧由调用方判断。 */
 export async function networkFetch(input: string | URL, init: RequestInit = {}) {
   const dispatcher = dispatcherFor(input);
-  return dispatcher ? fetch(input, { ...init, dispatcher } as RequestInit) : fetch(input, init);
+  if (!dispatcher) return fetch(input, init);
+  try {
+    return await fetch(input, { ...init, dispatcher } as RequestInit);
+  } catch (error) {
+    if (!(error instanceof TypeError) || init.signal?.aborted) throw error;
+    noticeDirectFallback(input, error);
+    return fetch(input, init);
+  }
 }
 
 /** 连接测试：按目标地址实际使用的路线回报，可传入尚未保存的候选设置。 */
