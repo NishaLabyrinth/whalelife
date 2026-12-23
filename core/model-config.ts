@@ -774,8 +774,15 @@ export class ModelConfig {
   }
   /** 插件调用时长：全局 callTimeoutMs（重启宿主后生效）与单插件覆盖 callTimeouts（reload 该插件后生效）。 */
   pluginRuntimeSettings() {
-    const raw = readFileSync(this.file, "utf8");
-    const disk = parseConfig(raw);
+    let raw: string;
+    try {
+      raw = readFileSync(this.file, "utf8");
+    } catch {
+      throw new ModelConfigError("无法读取插件运行设置，请检查配置文件和权限。", 500);
+    }
+    return this.runtimeSettingsFrom(parseConfig(raw), hash(raw));
+  }
+  private runtimeSettingsFrom(disk: any, revision: string) {
     const runtime = disk.plugin_runtime && typeof disk.plugin_runtime === "object" && !Array.isArray(disk.plugin_runtime)
       ? disk.plugin_runtime : {};
     const callTimeouts: Record<string, number> = {};
@@ -783,7 +790,7 @@ export class ModelConfig {
       for (const [id, value] of Object.entries(runtime.callTimeouts))
         if (validCallTimeoutId(id) && validCallTimeout(value)) callTimeouts[id] = value;
     return {
-      revision: hash(raw),
+      revision,
       callTimeoutMs: validCallTimeout(runtime.callTimeoutMs) ? runtime.callTimeoutMs : defaultCallTimeoutMs,
       callTimeouts,
     };
@@ -794,7 +801,7 @@ export class ModelConfig {
       if (!revision || hash(raw) !== revision)
         throw new ModelConfigError("插件运行设置已变化，请刷新后重新编辑", 409);
       const disk = parseConfig(raw);
-      const current = this.pluginRuntimeSettings();
+      const current = this.runtimeSettingsFrom(disk, revision);
       const callTimeoutMs = input.callTimeoutMs === undefined ? current.callTimeoutMs : input.callTimeoutMs;
       if (!validCallTimeout(callTimeoutMs)) throw new ModelConfigError("调用时长无效");
       const callTimeouts = { ...current.callTimeouts };
@@ -813,7 +820,11 @@ export class ModelConfig {
       else disk.plugin_runtime = stored;
       await this.persist(disk, revision, "插件调用时长设置已保存");
       this.config.plugin_runtime = disk.plugin_runtime;
-      return this.pluginRuntimeSettings();
+      return this.runtimeSettingsFrom(disk, this.revision);
+    }).catch((error) => {
+      if (error instanceof ModelConfigError) throw error;
+      this.logger.error("插件运行设置保存失败", { error });
+      throw new ModelConfigError("插件运行设置保存失败，请检查磁盘和配置文件权限。", 500);
     });
     this.queue = task.catch(() => {});
     return task;

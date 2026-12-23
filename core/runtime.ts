@@ -74,6 +74,7 @@ export class Runtime {
       await Promise.allSettled([...this.records.values()].map((record) => record.execution?.close()));
     };
   }
+  get globalCallTimeoutMs() { return this.processOptions.callTimeoutMs; }
   /** 单插件的调用时长覆盖（毫秒）：只影响之后 reload 起来的插件进程，已运行的不变。 */
   setPluginCallTimeouts(callTimeouts: Record<string, number>) {
     this.processOptions = pluginRuntimeOptions({ ...this.processOptions, callTimeouts: { ...callTimeouts } });
@@ -266,8 +267,11 @@ export class Runtime {
   ) {
     if (this.closing) throw Error("核心正在关闭");
     if (this.records.get(id)?.status === "active") return this.records.get(id);
+    const { callTimeouts, ...options } = this.processOptions;
+    const callTimeoutMs = Object.hasOwn(callTimeouts, id) ? callTimeouts[id] : options.callTimeoutMs;
     const record: any = {
       id,
+      callTimeoutMs,
       manifest,
       parent,
       dir,
@@ -362,7 +366,7 @@ export class Runtime {
                 return native.effect(() => dispose);
               },
             }) };
-          if (name === "sessions") facade = value.plugin(id, controller.signal);
+          if (name === "sessions") facade = value.plugin(id, controller.signal, callTimeoutMs);
           Object.freeze(facade); facades.set(name, facade); return facade;
         }
         return value;
@@ -572,10 +576,7 @@ export class Runtime {
       try {
         for (const name of manifest.depends ?? []) get(name);
         if (isolated) {
-          const execution = new PluginProcess(id, ctx, {
-            ...this.processOptions,
-            callTimeoutMs: this.processOptions.callTimeouts[id] ?? this.processOptions.callTimeoutMs,
-          }, (error) => {
+          const execution = new PluginProcess(id, ctx, { ...options, callTimeoutMs }, (error) => {
             if (this.records.get(id) !== record || controller.signal.aborted) return;
             fail(error);
             void this.stop(id, true).catch((cleanup) => this.logger.error("故障插件清理失败", { id, error: cleanup }));

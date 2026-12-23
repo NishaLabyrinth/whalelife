@@ -3,9 +3,10 @@
  * Additional terms under AGPLv3 Section 7: see LICENSE-ADDITIONAL.
  */
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import fs from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { test } from "node:test";
 import { Runtime } from "../core/runtime.ts";
 import { Tools } from "../core/tools.ts";
@@ -31,7 +32,7 @@ test("插件运行配置接受单插件调用时长覆盖，并拒绝越界值",
 });
 
 test("单个插件的调用时长覆盖：重载后插件进程与宿主等待两端都换新值", { timeout: 20000 }, async (t) => {
-  const root = await mkdtemp(join(tmpdir(), "whale-call-timeouts-"));
+  const root = await temporaryDirectory("whale-call-timeouts-");
   const logger: any = { secrets: [], log() {}, debug() {}, info() {}, warn() {}, error() {} };
   const runtime = new Runtime(root, logger, { startupTimeoutMs: 1500, callTimeoutMs: 800, heartbeatTimeoutMs: 800, stopTimeoutMs: 250 });
   const tools = new Tools(logger);
@@ -40,8 +41,6 @@ test("单个插件的调用时长覆盖：重载后插件进程与宿主等待�
   t.after(async () => {
     runtime.beginClose();
     await runtime.bus.stop();
-    assert.equal(dirname(resolve(root)), resolve(tmpdir()));
-    await rm(root, { recursive: true, force: true });
   });
   const dir = join(root, "plugins", "slow-call");
   await mkdir(dir, { recursive: true });
@@ -53,7 +52,13 @@ test("单个插件的调用时长覆盖：重载后插件进程与宿主等待�
       ctx.tools.register({ name: "call_timeout_sleep", description: "fixture", schema: { type: "object", properties: {} }, danger: "safe",
         async run() { await delay(1200); return "slept"; } });
     }`);
+  const other = join(root, "plugins", "constructor");
+  await mkdir(other);
+  await writeFile(join(other, "plugin.yaml"), JSON.stringify({ id: "constructor", name: "other", description: "fixture", version: "1.0.0" }));
+  await writeFile(join(other, "index.ts"), "export function apply() {}");
   await runtime.scan();
+  const witness = runtime.records.get("constructor");
+  assert.equal(witness.status, "active", witness.error);
   // 没有覆盖时用的是全局 800。
   const before = await tools.call("call_timeout_env", {}, session);
   assert.equal(before.ok, true);
@@ -68,6 +73,12 @@ test("单个插件的调用时长覆盖：重载后插件进程与宿主等待�
   const slept = await tools.call("call_timeout_sleep", {}, session);
   assert.equal(slept.ok, true);
   assert.equal(slept.result, "slept");
+  runtime.setPluginCallTimeouts({});
+  assert.equal((await tools.call("call_timeout_env", {}, session)).result, "3000");
+  await runtime.action("slow-call", "reload");
+  assert.equal((await tools.call("call_timeout_env", {}, session)).result, "800");
+  assert.equal(runtime.records.get("constructor"), witness);
+  assert.equal(witness.status, "active");
 });
 
 test("插件调用时长写进 config.json：全局与单插件覆盖各自合并、默认不落盘", async () => {
@@ -136,7 +147,7 @@ test("控制台读写插件调用时长：全局保存不改运行时，单插�
     },
   };
   const applied: any[] = [];
-  const runtime = { list: () => [], setPluginCallTimeouts(map: Record<string, number>) { applied.push(map); } };
+  const runtime = { list: () => [{ id: "voice-gsv", status: "stopped" }, { id: "web", builtin: true }], setPluginCallTimeouts(map: Record<string, number>) { applied.push(map); } };
   const config = {
     web: { host: "127.0.0.1", port: 0, password: "test-password" },
     providers: [],
@@ -183,6 +194,12 @@ test("控制台读写插件调用时长：全局保存不改运行时，单插�
     assert.equal((await json("/api/plugin-runtime", { revision: "rev-2" })).status, 400);
     assert.equal((await json("/api/plugin-runtime", { revision: "rev-1", callTimeoutMs: 500000 })).status, 409);
 
+    for (const overrides of [{ absent: 50 }, { web: 50 }, { "voice-gsv": 50, absent: 50 }])
+      assert.equal((await json("/api/plugin-runtime", { revision: "rev-2", overrides })).status, 404);
+    assert.equal(applied.length, 0);
+    assert.equal((await json("/api/plugin-runtime", { revision: "rev-2", overrides: {} })).status, 400);
+    for (const callTimeoutMs of [49, 3600001, 50.5, null, "50"])
+      assert.equal((await json("/api/plugin-runtime", { revision: "rev-2", callTimeoutMs })).status, 400);
     const one = await json("/api/plugin-runtime", { revision: "rev-2", overrides: { "voice-gsv": 1800000 } });
     assert.equal(one.status, 200);
     assert.deepEqual(one.value.callTimeouts, { "voice-gsv": 1800000 });
@@ -203,4 +220,69 @@ test("插件管理页头有「调用超时」入口", () => {
   const markup = views.renderPlugins({ state: { status: { plugins: [], pluginPages: [] } } });
   assert.match(markup, /id="plugin-timeouts-open"/);
   assert.match(markup, /调用超时/);
+});
+
+test("同版本并发写只有一笔生效，替换磁盘文件失败不会发布新值或阻塞下次保存", async t => {
+  const root = await temporaryDirectory("whale-runtime-io-");
+  await mkdir(join(root, "config"));
+  const file = join(root, "config/config.json");
+  const config: any = {
+    providers: [{ id: "first", base_url: "https://unused.invalid/v1", model: "chat" }],
+    personas: { whale: { name: "test", provider: "first", file: "p.md", permission: "off" } },
+    channels: { web: { persona: "whale", permission: "off" } }, memory: { root: "memory" },
+  };
+  await writeFile(file, JSON.stringify(config));
+  const manager = new ModelConfig(root, config, new Logger(join(root, "logs")));
+  const { revision } = manager.pluginRuntimeSettings();
+  const [saved, stale] = await Promise.allSettled([
+    manager.setPluginRuntimeSettings(revision, { callTimeoutMs: 50 }),
+    manager.setPluginRuntimeSettings(revision, { callTimeoutMs: 3600000 }),
+  ]);
+  assert.equal(saved.status, "fulfilled");
+  assert.equal(stale.status, "rejected");
+  assert.equal(stale.reason.status, 409);
+  const previous = manager.pluginRuntimeSettings();
+  assert.equal(previous.callTimeoutMs, 50);
+  const rename = fs.rename;
+  const failure = t.mock.method(fs, "rename", async (from: string, to: string) => {
+    if (to === file) throw Object.assign(Error("test disk full"), { code: "ENOSPC" });
+    return rename(from, to);
+  });
+  syncBuiltinESMExports();
+  try {
+    await assert.rejects(manager.setPluginRuntimeSettings(previous.revision, { overrides: { sample: 3600000 } }), { status: 500 });
+  } finally {
+    failure.mock.restore();
+    syncBuiltinESMExports();
+  }
+  assert.deepEqual(manager.pluginRuntimeSettings(), previous);
+  assert.equal(config.plugin_runtime.callTimeouts, undefined);
+  assert.deepEqual(await fs.readdir(join(root, "config")), ["config.json"]);
+  const retry = await manager.setPluginRuntimeSettings(previous.revision, { callTimeoutMs: 3600000 });
+  assert.equal(retry.callTimeoutMs, 3600000);
+  assert.equal(pluginRuntimeOptions(JSON.parse(await readFile(file, "utf8")).plugin_runtime).callTimeoutMs, 3600000);
+});
+
+test("可选服务回调随消费者使用覆盖时限", async t => {
+  const root = await temporaryDirectory("whale-optional-limit-");
+  const runtime = new Runtime(root, new Logger(join(root, "logs")), { callTimeoutMs: 250, callTimeouts: { listener: 3000 } });
+  t.after(() => runtime.bus.stop());
+  await runtime.bus.start();
+  const dir = join(root, "plugins/listener");
+  await mkdir(dir, { recursive: true });
+  await writeFile(join(dir, "plugin.yaml"), JSON.stringify({
+    id: "listener", name: "listener", description: "fixture", version: "1.0.0", optionalDepends: ["missing"],
+  }));
+  await writeFile(join(dir, "index.ts"), `export function apply(ctx) {
+    ctx.optional("missing", async () => {
+      await new Promise(resolve => setTimeout(resolve, 550));
+      ctx.provide("finished", { ok: true });
+    });
+  }`);
+  const plugin = await runtime.loadPath("listener");
+  const end = Date.now() + 4000;
+  while (plugin.status === "active" && !runtime.services.has("finished") && Date.now() < end)
+    await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal(plugin.status, "active", plugin.error);
+  assert.ok(runtime.services.has("finished"));
 });

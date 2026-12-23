@@ -414,7 +414,8 @@ export async function startWeb(config: any, services: any, runtime: any) {
       }
       if (pathname === "/api/plugin-runtime" && (req.method === "GET" || req.method === "POST")) {
         const current = services.modelConfig.pluginRuntimeSettings();
-        const view = (value: typeof current) => ({ ...value, defaultCallTimeoutMs, bounds: callTimeoutBounds });
+        const view = (value: typeof current) => ({ ...value, defaultCallTimeoutMs, bounds: callTimeoutBounds,
+          activeGlobalMs: runtime.globalCallTimeoutMs ?? current.callTimeoutMs });
         if (req.method === "GET") return send(200, view(current));
         if (req.headers["content-type"]?.split(";")[0].trim().toLowerCase() !== "application/json")
           return send(415, { error: "请使用 JSON 提交插件运行设置。" });
@@ -431,14 +432,18 @@ export async function startWeb(config: any, services: any, runtime: any) {
         if (input.overrides !== undefined) {
           if (!input.overrides || typeof input.overrides !== "object" || Array.isArray(input.overrides))
             return send(400, { error: "单个插件的调用时长格式无效。" });
+          const installed = new Set(runtime.list().filter((p: { builtin?: boolean }) => !p.builtin).map((p: { id: string }) => p.id));
           const overrides: Record<string, number | null> = {};
           for (const [id, value] of Object.entries(input.overrides)) {
             if (!validCallTimeoutId(id)) return send(400, { error: "插件 ID 无效：" + id.slice(0, 80) });
             if (value !== null && !validCallTimeout(value))
               return send(400, { error: `单个插件的调用时长须在 ${callTimeoutBounds.min}–${callTimeoutBounds.max} 毫秒之间，或留空跟随全局。` });
+            // 已卸载插件遗留的覆盖仍允许删除。
+            if (!installed.has(id) && !(value === null && Object.hasOwn(current.callTimeouts, id)))
+              return send(404, { error: "找不到已安装的扩展插件：" + id.slice(0, 80) });
             overrides[id] = value as number | null;
           }
-          patch.overrides = overrides;
+          if (Object.keys(overrides).length) patch.overrides = overrides;
         }
         if (patch.callTimeoutMs === undefined && patch.overrides === undefined)
           return send(400, { error: "没有要保存的插件运行设置。" });

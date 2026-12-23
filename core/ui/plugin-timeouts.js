@@ -13,23 +13,23 @@ function dialogBody(data, plugins) {
   const { callTimeoutMs, callTimeouts, bounds, defaultCallTimeoutMs } = data;
   const minutes = Math.round(defaultCallTimeoutMs / 60000);
   const rows = plugins.map((plugin) => {
-    const own = callTimeouts[plugin.id];
+    const own = Object.hasOwn(callTimeouts, plugin.id) ? callTimeouts[plugin.id] : undefined;
     const label = `${plugin.name || plugin.id} 的调用时长（毫秒）`;
     return `<div class="plugin-timeout-item">
       <div class="plugin-timeout-name"><strong>${e(plugin.name || plugin.id)}</strong><code>${e(plugin.id)}</code></div>
-      <input type="number" min="${bounds.min}" max="${bounds.max}" step="1000" data-plugin-timeout="${e(plugin.id)}"
-        value="${own === undefined ? "" : e(own)}" placeholder="跟随全局" title="留空 = 跟随全局（${e(callTimeoutMs)} 毫秒）" aria-label="${e(label)}">
-      <button type="button" class="btn small" data-plugin-timeout-save="${e(plugin.id)}">保存并重载</button>
+      <input type="number" min="${bounds.min}" max="${bounds.max}" step="1" data-plugin-timeout="${e(plugin.id)}"
+        value="${own === undefined ? "" : e(own)}" placeholder="跟随全局" title="留空跟随当前全局值（${e(data.activeGlobalMs)} 毫秒）" aria-label="${e(label)}">
+      <button type="button" class="btn small" data-plugin-timeout-save="${e(plugin.id)}">${plugin.status === "active" ? "保存并重载" : "仅保存"}</button>
     </div>`;
   }).join("");
   return `<div class="plugin-timeouts">
     <p class="hint">调用时长是宿主等待一次插件调用的上限，超时会切割该插件。允许 ${e(bounds.min)}–${e(bounds.max)} 毫秒，默认 ${e(defaultCallTimeoutMs)}（${e(minutes)} 分钟）。</p>
     <label class="form-field"><span>全局调用时长（毫秒）</span><input id="plugin-timeout-global" type="number"
-      min="${e(bounds.min)}" max="${e(bounds.max)}" step="1000" value="${e(callTimeoutMs)}"></label>
+      min="${e(bounds.min)}" max="${e(bounds.max)}" step="1" value="${e(callTimeoutMs)}"></label>
     <div class="plugin-timeout-row"><button type="button" class="btn small primary" id="plugin-timeout-global-save">保存</button>
-      <small class="hint">保存后需重载宿主才生效；已运行的插件保持原有调用时长。</small></div>
+      <small class="hint">当前全局值为 ${e(data.activeGlobalMs)} 毫秒，保存后需重启宿主才生效。</small></div>
     <h3>单个插件</h3>
-    <p class="hint">留空 = 跟随全局。改完点「保存并重载」，只重载这个插件，马上生效。</p>
+    <p class="hint">留空跟随当前全局值。运行中的插件保存后会重载，子插件和依赖它的插件可能短暂中断。未运行的插件下次启动时生效。</p>
     <div class="plugin-timeout-list">${rows || '<p class="hint">没有已安装的扩展插件。</p>'}</div>
     <p id="plugin-timeout-status" class="hint" role="status"></p>
   </div>`;
@@ -54,48 +54,54 @@ async function openDialog(app) {
     note.textContent = text;
     note.classList.toggle("error", error);
   };
-  const globalInput = document.getElementById("plugin-timeout-global");
-  const globalSave = document.getElementById("plugin-timeout-global-save");
-  globalSave.onclick = async () => {
-    const value = Number(globalInput.value);
-    if (!Number.isSafeInteger(value)) return say("调用时长请填整数毫秒。", true);
-    globalSave.disabled = true;
+  const panel = note.closest(".plugin-timeouts");
+  const controls = panel.querySelectorAll("input,button");
+  const save = async (input, plugin) => {
+    if (app.dialogBusy) return;
+    const value = plugin && !input.value && !input.validity.badInput ? null : input.valueAsNumber;
+    if (value !== null && (!Number.isSafeInteger(value) || !input.validity.valid))
+      return say(`请填写 ${data.bounds.min}–${data.bounds.max} 之间的整数毫秒。`, true);
+    app.dialogBusy = true;
+    controls.forEach(el => { el.disabled = true; });
+    say("正在保存…");
+    let persisted = false;
     try {
-      const saved = await api("/api/plugin-runtime", { revision, callTimeoutMs: value });
+      const patch = plugin ? { overrides: { [plugin.id]: value } } : { callTimeoutMs: value };
+      const saved = await api("/api/plugin-runtime", { revision, ...patch });
       revision = saved.revision;
-      globalInput.value = saved.callTimeoutMs;
-      say("全局调用时长已保存；重载宿主后生效。");
+      persisted = true;
+      if (!plugin) return say("全局调用时长已保存，重启宿主后生效。");
+      const { id } = plugin;
+      if (plugin.status !== "active") return say(`${id} 已保存，下次启动时生效。`);
+      say(`${id} 已保存，正在重载…`);
+      await api("/api/plugin", { id, action: "reload" });
+      await app.refreshStatus();
+      const actual = app.state.status.plugins.find(p => p.id === id);
+      if (actual?.status !== "active")
+        return say(`${id} 设置已保存，插件未运行。${actual?.error || "请检查插件状态。"}`, true);
+      say(`已保存并重载 ${id}，当前为 ${value ?? saved.activeGlobalMs} 毫秒。`);
     } catch (error) {
-      say(error.message, true);
+      if (persisted) say("设置已保存，未能确认重载结果。" + error.message, true);
+      else if (error.status === 409) say("设置已变化，本次未保存。请关闭并重新打开调用超时窗口。", true);
+      else say(error.message, true);
     } finally {
-      globalSave.disabled = false;
+      app.dialogBusy = false;
+      controls.forEach(el => { el.disabled = false; });
     }
   };
-  document.querySelectorAll("[data-plugin-timeout-save]").forEach((button) => {
-    button.onclick = async () => {
-      const id = button.dataset.pluginTimeoutSave;
-      const input = [...document.querySelectorAll("[data-plugin-timeout]")]
-        .find((el) => el.dataset.pluginTimeout === id);
-      const raw = input ? input.value.trim() : "";
-      const value = raw === "" ? null : Number(raw);
-      if (value !== null && !Number.isSafeInteger(value)) return say("调用时长请填整数毫秒，或留空跟随全局。", true);
-      button.disabled = true;
-      try {
-        const saved = await api("/api/plugin-runtime", { revision, overrides: { [id]: value } });
-        revision = saved.revision;
-        await api("/api/plugin", { id, action: "reload" });
-        await app.refreshStatus();
-        say(`已保存并重载 ${id}：${value === null ? "跟随全局" : value + " 毫秒"}。`);
-      } catch (error) {
-        say(error.message, true);
-      } finally {
-        button.disabled = false;
-      }
-    };
+  panel.querySelector("#plugin-timeout-global-save").onclick = () => save(panel.querySelector("#plugin-timeout-global"));
+  panel.querySelectorAll("[data-plugin-timeout-save]").forEach(button => {
+    const plugin = plugins.find(p => p.id === button.dataset.pluginTimeoutSave);
+    const input = button.closest(".plugin-timeout-item").querySelector("input");
+    button.onclick = () => save(input, plugin);
   });
 }
 
 export function bindPluginTimeouts(app) {
   const open = app.content?.querySelector?.("#plugin-timeouts-open");
-  if (open) open.onclick = () => { void openDialog(app); };
+  if (open) open.onclick = async () => {
+    if (open.disabled) return;
+    open.disabled = true;
+    try { await openDialog(app); } finally { open.disabled = false; }
+  };
 }
