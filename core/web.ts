@@ -27,7 +27,7 @@ import { officialUpdateEntries, readOfficialUpdateEntries } from "./official-upd
 import { HostUpdates } from "./host-updates.ts";
 import { CacheDiagnostics } from "./cache-diagnostics.ts";
 import { ConsoleAccess } from "./console-access.ts";
-import { configureNetworkProxy, networkFetch, networkProxyNeedsApply, normalizeProxyURL, proxyAddressError, summary as networkProxySummary, testProxyConnection, validateNetworkProxy } from "./network-proxy.ts";
+import { configureNetworkProxy, networkFetch, networkProxyNeedsApply, normalizeProxyURL, proxyAddressError, setRunningDirectFallback, summary as networkProxySummary, testProxyConnection, validateNetworkProxy } from "./network-proxy.ts";
 import { configureDownloadSources, normalizeDownloadSettings } from "./download-sources.ts";
 import { marketAsset, marketMetadata } from "./market-download.ts";
 
@@ -390,11 +390,22 @@ export async function startWeb(config: any, services: any, runtime: any) {
         // 磁盘值与输入一致，运行值仍可能不是这一份（配置在进程运行期间被外部改过，之后在控制台保存了同样的值）。
         // 这时也得重建分发器，否则接口回 200、页面显示已保存，实际请求仍按旧的开关走。
         const applyProxy = proxyChanged || networkProxyNeedsApply(candidate, process.env);
+        // 用户明确关掉直连回退时，运行中的回退必须真的停：这份设置整体应用不了（例如开着代理却清空地址、
+        // 又没有环境变量代理）时也要停，并明确报错说明当前状态，不能回「已保存」后继续直连。
+        const stopFallback = () => {
+          if (candidate.direct_fallback === true || !setRunningDirectFallback(false)) return "";
+          const now = networkProxySummary();
+          return `当前运行中仍是${now.enabled ? "代理 " + now.url : "不使用代理"}，直连回退已关闭。`;
+        };
         if (applyProxy) {
           if (url && !normalizeProxyURL(url) && (url !== settings.url || candidate.enabled))
-            return send(400, { error: proxyAddressError });
+            return send(400, { error: `${proxyAddressError}。${stopFallback()}` });
           try { validateNetworkProxy(candidate, process.env); }
-          catch { return send(400, { error: "请填写有效的 HTTP 代理地址，或设置可用的 HTTPS_PROXY / HTTP_PROXY 环境变量。" }); }
+          catch (error) {
+            const reason = error instanceof Error && error.message ? error.message
+              : "请填写有效的 HTTP 代理地址，或设置可用的 HTTPS_PROXY / HTTP_PROXY 环境变量。";
+            return send(400, { error: `代理设置未生效：${reason}。${stopFallback()}` });
+          }
         }
         const saved = await services.modelConfig.setNetworkSettings(revision, candidate);
         // 只改下载源时不要重建代理，避免中断已在途的请求。

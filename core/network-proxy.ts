@@ -108,7 +108,11 @@ function planNetworkProxy(settings: NetworkProxySettings | undefined, env: NodeJ
  *  解析不出来的设置不算「需要应用」，交给调用方原来的校验去报错。 */
 export function networkProxyNeedsApply(settings: NetworkProxySettings | undefined, env: NodeJS.ProcessEnv = process.env): boolean {
   let next: ProxyState | undefined;
-  try { next = planProxyState(settings, env); } catch { return false; }
+  try { next = planProxyState(settings, env); } catch {
+    // 解析不出来的设置没法整体应用，交给调用方原来的校验去报错；但直连回退是独立的一项：
+    // 运行中还开着、设置里已明确关掉时也算「需要处理」，否则会回「已保存」后继续直连。
+    return state?.directFallback === true && settings?.direct_fallback !== true;
+  }
   if (!next) return state !== undefined;
   return !(state !== undefined && state.url === next.url && state.source === next.source &&
     state.directFallback === next.directFallback && state.noProxy.length === next.noProxy.length &&
@@ -129,6 +133,13 @@ export function configureNetworkProxy(settings: NetworkProxySettings | undefined
   // 旧分发器停止接收新请求，等已交给调用方的响应流结束再释放连接。
   previous?.close().catch(() => previous.destroy()).catch(() => {});
   return summary();
+}
+
+/** 只改运行中的直连回退开关，地址与 NO_PROXY 不动；设置整体应用不了时，用户明确关掉的这一项仍要生效。 */
+export function setRunningDirectFallback(value: boolean): boolean {
+  if (!state || state.directFallback === value) return false;
+  state.directFallback = value;
+  return true;
 }
 
 export function summary(): ProxySummary {

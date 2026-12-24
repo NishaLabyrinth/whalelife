@@ -96,7 +96,7 @@ export function networkSettingsContent(app) {
   </div>
   <div class="pref-row"><div class="pref-info">
       <label class="pref-title" for="network-direct-fallback">公开下载在代理连不上时回退直连</label>
-      <small class="pref-description" id="network-direct-fallback-help">默认关闭。开启后，只有插件、本体等公开文件下载在代理连接失败时才改直连重试一次；模型列表、模型请求、带凭据的请求和其他普通读取仍按代理设置走。原因不明的失败不会回退。</small></div>
+      <small class="pref-description" id="network-direct-fallback-help">默认关闭。开启后，检查本体更新、读取商店目录和官方发行清单、下载公开文件时，如果代理连接失败，每个符合条件的请求可直连重试一次。模型列表、模型调用、带凭据的请求和其他普通请求仍按代理设置处理。原因不明的失败不会触发直连。</small></div>
     <div class="pref-action"><input class="pref-toggle" id="network-direct-fallback" type="checkbox" role="switch" aria-label="公开下载回退直连" aria-describedby="network-direct-fallback-help"
       ${settings.direct_fallback ? "checked" : ""} ${busy ? "disabled" : ""}></div></div>
   <div class="pref-detail">

@@ -11,7 +11,7 @@ import { test } from "node:test";
 import { boot } from "../core/index.ts";
 import { latestHostRelease } from "../core/host-release.ts";
 import { withModelResponse } from "../core/model-http.ts";
-import { bypassProxy, configureNetworkProxy, dispatcherFor, networkFetch, normalizeProxyURL, parseNoProxy, redactProxyURL, summary, testProxyConnection, validateNetworkProxy } from "../core/network-proxy.ts";
+import { bypassProxy, configureNetworkProxy, dispatcherFor, networkFetch, networkProxyNeedsApply, normalizeProxyURL, parseNoProxy, redactProxyURL, setRunningDirectFallback, summary, testProxyConnection, validateNetworkProxy } from "../core/network-proxy.ts";
 import { temporaryDirectory } from "./temporary-directory.ts";
 
 test("proxy addresses normalise to http proxies and reject unsupported forms", () => {
@@ -460,4 +460,19 @@ test("本体更新检查的清单请求标为公开下载：代理拒连时回�
   await assert.rejects(latestHostRelease("0.9.30"), (error: any) => error.message === "fetch failed");
   assert.equal(dispatched, 2);
   assert.equal(direct, 0);
+});
+
+test("设置解析不出来时，运行中的直连回退与「明确关闭」仍能比对出来并立刻停掉", t => {
+  t.after(() => { configureNetworkProxy(undefined, {}); });
+  configureNetworkProxy({ enabled: true, url: "http://127.0.0.1:9", direct_fallback: true }, {});
+  // 开着代理却清空地址、又没有环境变量：整份设置没法应用（plan 会抛），但回退这一项要比对得出来。
+  assert.equal(networkProxyNeedsApply({ enabled: true, url: "", direct_fallback: false }, {}), true);
+  assert.equal(networkProxyNeedsApply({ enabled: true, url: "", direct_fallback: true }, {}), false);
+  // 没有运行中的回退时不算「需要处理」，保持原来的 200（旧配置兼容）。
+  assert.equal(setRunningDirectFallback(false), true);
+  assert.equal(summary().directFallback, false);
+  assert.equal(setRunningDirectFallback(false), false);
+  assert.equal(networkProxyNeedsApply({ enabled: true, url: "", direct_fallback: false }, {}), false);
+  configureNetworkProxy(undefined, {});
+  assert.equal(networkProxyNeedsApply({ enabled: true, url: "", direct_fallback: false }, {}), false);
 });

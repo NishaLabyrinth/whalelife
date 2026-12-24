@@ -471,3 +471,60 @@ test("配置在运行期间被外部改为关闭后，控制台保存关闭会�
   await assert.rejects(() => withMock(() => networkFetch(url, {}, "public-download")));
   assert.deepEqual(calls, [{ url, direct: false }]);
 });
+
+test("设置整体应用不了时，用户明确关闭的回退直连仍会停，并报错说明当前状态", async t => {
+  const root = await temporaryDirectory("whale-direct-fallback-unapplied-");
+  const file = join(root, "config/config.json");
+  // 地址留空表示用环境变量代理：先清掉，才能走到「开着代理却没有可用地址」这一支。
+  const envNames = ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"];
+  const savedEnv = new Map(envNames.map(name => [name, process.env[name]]));
+  for (const name of envNames) delete process.env[name];
+  let app: any;
+  t.after(async () => {
+    for (const [name, value] of savedEnv) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+    await app?.close();
+    configureNetworkProxy(undefined, {});
+    configureDownloadSources({ download_mode: "github" });
+  });
+  const setup = await bootWithNetwork(root, { enabled: true, url: "http://127.0.0.1:9", download_mode: "github", direct_fallback: true });
+  app = setup.app;
+  const { network } = setup;
+  const first = await network();
+  assert.equal(first.effective.directFallback, true);
+
+  // 进程运行期间外部改盘：保持启用，把地址清空、回退关掉。重新打开控制台看到的就是这一份。
+  const disk = JSON.parse(await readFile(file, "utf8"));
+  disk.network.url = "";
+  disk.network.direct_fallback = false;
+  await writeFile(file, JSON.stringify(disk));
+  const seen = await network();
+  assert.equal(seen.settings.direct_fallback, false);
+  assert.equal(seen.settings.url, "");
+  assert.equal(seen.effective.directFallback, true); // 保存前：运行中的仍是旧值
+
+  // 不改字段直接保存：这份设置整体应用不了（开着代理却没有地址），要报错并说明当前状态；
+  // 而用户明确关掉的回退直连必须立刻停。
+  const rejected = await network({ revision: seen.revision, direct_fallback: false }, 400);
+  assert.match(rejected.error, /代理设置未生效/);
+  assert.match(rejected.error, /直连回退已关闭/);
+  const after = await network();
+  assert.equal(after.effective.directFallback, false);
+
+  // 实际请求：公开下载只试代理，不再直连。
+  const calls: boolean[] = [];
+  const original = globalThis.fetch;
+  globalThis.fetch = (async (input: any, init: any) => {
+    calls.push(init?.dispatcher === undefined);
+    const error = new TypeError("fetch failed");
+    (error as any).cause = { code: "ECONNREFUSED" };
+    throw error;
+  }) as typeof fetch;
+  const { networkFetch } = await import("../core/network-proxy.ts");
+  try {
+    await assert.rejects(() => networkFetch("https://public.example/pkg.tgz", {}, "public-download"));
+  } finally { globalThis.fetch = original; }
+  assert.deepEqual(calls, [false]);
+});
