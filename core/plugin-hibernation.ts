@@ -19,6 +19,45 @@ export function normalizeHibernation(value: unknown = {}): HibernationSettings {
   return { enabled, idleMinutes, alwaysOn: [...alwaysOn] };
 }
 
+// Forking many workers at once can stall unrelated RPCs on the host event loop.
+// One queue per runtime, one slot per shared wake, never per tool or page call.
+export const maxConcurrentWakes = 4;
+export class PluginWakeQueue {
+  private active = 0;
+  private waiting = new Set<() => void>();
+
+  async run(signal: AbortSignal, start: () => Promise<void>) {
+    signal.throwIfAborted();
+    if (this.active < maxConcurrentWakes) {
+      ++this.active;
+    } else {
+      await new Promise<void>((resolve, reject) => {
+        const admit = () => {
+          signal.removeEventListener("abort", cancel);
+          resolve();
+        };
+        const cancel = () => {
+          this.waiting.delete(admit);
+          reject(signal.reason);
+        };
+        this.waiting.add(admit);
+        signal.addEventListener("abort", cancel, { once: true });
+      });
+    }
+    try {
+      signal.throwIfAborted();
+      await start();
+    } finally {
+      // Hand the slot directly to the oldest live waiter before admitting new work.
+      const next = this.waiting.values().next().value;
+      if (next) {
+        this.waiting.delete(next);
+        next();
+      } else --this.active;
+    }
+  }
+}
+
 type Handler = (...args: any[]) => any;
 type Entry = { signature: unknown; handler?: Handler; dispose: () => void };
 type SleepHost = {

@@ -14,7 +14,7 @@ import type { Logger } from "./logger.ts";
 import { PluginState, validPluginId } from "./plugin-state.ts";
 import { PluginEvents } from "./plugin-events.ts";
 import { PluginProcess, pluginRuntimeOptions, type PluginRuntimeOptions } from "./plugin-process.ts";
-import { PluginHibernation, normalizeHibernation, type HibernationSettings } from "./plugin-hibernation.ts";
+import { PluginHibernation, PluginWakeQueue, normalizeHibernation, type HibernationSettings } from "./plugin-hibernation.ts";
 import { assertPluginCompatibility, PLUGIN_API_VERSION } from "./plugin-compatibility.ts";
 import { OptionalServices } from "./optional-services.ts";
 import { PersonaTransferRegistry } from "./persona-transfer.ts";
@@ -41,6 +41,7 @@ export class Runtime {
   get pendingPackageCommit() { return this.packageCommit; }
   private processOptions: ReturnType<typeof pluginRuntimeOptions>;
   private hibernation: HibernationSettings;
+  private readonly wakeQueue = new PluginWakeQueue();
   private idleTimer?: NodeJS.Timeout;
   private optionalServices: OptionalServices;
   private marketplace?: MarketplaceHost;
@@ -660,16 +661,19 @@ export class Runtime {
       try {
         let generation: AbortController | undefined;
         if (isolated && manifest.hibernation === true) {
+          const valid = () => !this.closing && !controller.signal.aborted && this.records.get(id) === record &&
+            this.pluginState.enabled(id);
           record.hibernator = new PluginHibernation({
-            valid: () => !this.closing && !controller.signal.aborted && this.records.get(id) === record &&
-              this.pluginState.enabled(id),
+            valid,
             execution: () => record.execution,
-            start: async () => {
+            start: () => this.wakeQueue.run(controller.signal, async () => {
+              if (!valid()) throw Error("插件已停用");
               const current = parse(await readFile(join(dir!, "plugin.yaml"), "utf8"));
               this.validateManifest(current, dir!, id);
               if (!isDeepStrictEqual(manifest, current)) throw Error("插件清单已变化，请重新加载插件");
+              if (!valid()) throw Error("插件已停用");
               await startProcess();
-            },
+            }),
             retire: async execution => {
               generation?.abort(Error("插件进入休眠"));
               await execution.close();

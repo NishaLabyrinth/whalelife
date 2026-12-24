@@ -9,6 +9,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { boot } from "../core/index.ts";
+import { maxConcurrentWakes, PluginWakeQueue } from "../core/plugin-hibernation.ts";
 import type { Runtime } from "../core/runtime.ts";
 import type { Tools } from "../core/tools.ts";
 import { temporaryDirectory } from "./temporary-directory.ts";
@@ -307,6 +308,85 @@ for (const action of ["stop", "reload", "disable sleep"] as const) {
     }
   });
 }
+
+test("wake slots pass to live waiters in order, even if a grant races with cancellation", async () => {
+  const queue = new PluginWakeQueue();
+  const signal = new AbortController().signal;
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const busy = Array.from({ length: maxConcurrentWakes }, () => queue.run(signal, () => gate));
+  const started: number[] = [];
+  const owners = Array.from({ length: maxConcurrentWakes + 3 }, () => new AbortController());
+  const calls = owners.map((owner, i) => queue.run(owner.signal, async () => { started.push(i); }));
+  assert.equal(started.length, 0);
+  owners[1].abort();
+  release();
+  // The first waiter has a slot but has not resumed its continuation yet.
+  await Promise.resolve();
+  owners[0].abort();
+  const settled = await Promise.allSettled(calls);
+  await Promise.all(busy);
+  assert.deepEqual(settled.slice(0, 2).map(r => r.status), ["rejected", "rejected"]);
+  assert.deepEqual(started, owners.slice(2).map((_, i) => i + 2));
+  let available = 0;
+  const reuse = busy.map(() => queue.run(signal, async () => { ++available; }));
+  assert.equal(available, maxConcurrentWakes);
+  await Promise.all(reuse);
+});
+
+test("queued wakes share slots across settings and tools; stopping and failed starts do not block others", async t => {
+  const holders = Array.from({ length: maxConcurrentWakes }, (_, i) => "hold" + i);
+  const { runtime, tools, snapshot, idle, trace, data } = await fixture(t, [
+    ...holders.map(id => ({ id, setup: `
+      if (existsSync(file("gate"))) {
+        writeFileSync(file("entered"), "");
+        while (!existsSync(file("release"))) await new Promise(resolve => setTimeout(resolve, 20));
+        if (existsSync(file("fail"))) throw Error("failed wake");
+      }
+      ${tool(id + "_read")}` })),
+    ...["stopped", "reloaded", "queued", "pinned"].map(id => ({ id, setup: tool(id + "_read") })),
+    { id: "resident", manifest: { hibernation: false }, setup: tool("resident_read") },
+  ]);
+  await idle();
+  const call = (id: string, signal?: AbortSignal) => tools.call(id + "_read", {}, { ...full, signal });
+  const pid = (id: string) => runtime.records.get(id).execution?.pid;
+  const resident = pid("resident");
+  await Promise.all(holders.map(id => writeFile(data(id, "gate"), "")));
+  await writeFile(data(holders[0], "fail"), "");
+  const busy = holders.map(id => call(id));
+  try {
+    await until(() => holders.every(id => existsSync(data(id, "entered"))), "等待唤醒占满名额");
+    const cancel = new AbortController();
+    const stopped = call("stopped"), reloaded = call("reloaded");
+    const cancelled = call("queued", cancel.signal), shared = call("queued");
+    await until(() => ["stopped", "reloaded", "queued"].every(id => snapshot(id).state === "waking"), "等待进入队列");
+    const pin = runtime.setHibernation({ ...settings, alwaysOn: ["pinned"] });
+    cancel.abort();
+    assert.deepEqual(await call("resident"), { ok: true, result: resident });
+    for (const id of ["stopped", "reloaded", "queued", "pinned"]) {
+      assert.equal(pid(id), undefined, id);
+      assert.deepEqual(await trace(id), ["start"]);
+    }
+    await runtime.action("stopped", "stop");
+    await runtime.action("reloaded", "reload");
+    assert.equal((await stopped).ok, false);
+    assert.equal((await reloaded).ok, false);
+    await writeFile(data(holders[0], "release"), "");
+    assert.equal((await busy[0]).ok, false);
+    assert.equal((await cancelled).ok, false);
+    assert.deepEqual(await shared, { ok: true, result: pid("queued") });
+    await pin;
+    assert.equal(snapshot("pinned").state, "running");
+    assert.deepEqual(await trace("queued"), ["start", "start", "queued_read"]);
+    assert.deepEqual(await trace("pinned"), ["start", "start"]);
+  } finally {
+    await Promise.all(holders.map(id => writeFile(data(id, "release"), "")));
+  }
+  for (const reply of await Promise.all(busy.slice(1))) assert.equal(reply.ok, true);
+  assert.deepEqual(await trace("stopped"), ["start"]);
+  assert.deepEqual(await trace("reloaded"), ["start", "start"]);
+  assert.equal(pid("resident"), resident);
+});
 
 test("dynamic tools, effects and live timers prevent idle shutdown", async t => {
   const { tools, snapshot, idle, trace } = await fixture(t, [
