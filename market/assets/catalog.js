@@ -1774,7 +1774,7 @@ window.WHALELIFE_CATALOG = {
       "name": "双人跑团",
       "version": "0.2.15",
       "author": "SSSSmallSlimeSmile",
-      "description": "在游戏平台与当前人格合作跑团，支持导入和分享世界包。改过裁判或开桌设置、切换世界或剧本后，商店可能暂停升级。请保留设置和存档。",
+      "description": "在游戏平台与当前人格合作跑团，支持导入和分享世界包。旧版 WhaleLife 可能在更改裁判或开桌设置后暂停升级，遇到提示请先更新 WhaleLife。",
       "repository": "https://github.com/SSSSmallSlimeSmile/whalelife-game-duo-rpg",
       "installation": "https://github.com/SSSSmallSlimeSmile/whalelife-game-duo-rpg/blob/b1cbd3abaa2bf84523356e7d956a4120188d8d15/README.md#安装",
       "feedback": "https://github.com/SSSSmallSlimeSmile/whalelife-game-duo-rpg/issues",
@@ -1794,7 +1794,11 @@ window.WHALELIFE_CATALOG = {
           "sha256": "f36c636a4cf182d779390e776063e5d432b5ac889424774ee51f2694de07deb7",
           "dependencies": {
             "games": "0.1.15"
-          }
+          },
+          "mutableJson": [
+            "game-settings.json",
+            "gm-settings.json"
+          ]
         },
         {
           "version": "0.2.15",
@@ -1806,7 +1810,11 @@ window.WHALELIFE_CATALOG = {
           "sha256": "f36c636a4cf182d779390e776063e5d432b5ac889424774ee51f2694de07deb7",
           "dependencies": {
             "games": "0.1.15"
-          }
+          },
+          "mutableJson": [
+            "game-settings.json",
+            "gm-settings.json"
+          ]
         },
         {
           "version": "0.2.15",
@@ -1818,7 +1826,11 @@ window.WHALELIFE_CATALOG = {
           "sha256": "f36c636a4cf182d779390e776063e5d432b5ac889424774ee51f2694de07deb7",
           "dependencies": {
             "games": "0.1.15"
-          }
+          },
+          "mutableJson": [
+            "game-settings.json",
+            "gm-settings.json"
+          ]
         },
         {
           "version": "0.2.13",
@@ -1830,7 +1842,11 @@ window.WHALELIFE_CATALOG = {
           "sha256": "f8e66bcee316d4315ac6653bbb08235ba2c16c6c02624957fe414db8e8556270",
           "dependencies": {
             "games": "0.1.15"
-          }
+          },
+          "mutableJson": [
+            "game-settings.json",
+            "gm-settings.json"
+          ]
         },
         {
           "version": "0.2.13",
@@ -1842,7 +1858,11 @@ window.WHALELIFE_CATALOG = {
           "sha256": "f8e66bcee316d4315ac6653bbb08235ba2c16c6c02624957fe414db8e8556270",
           "dependencies": {
             "games": "0.1.15"
-          }
+          },
+          "mutableJson": [
+            "game-settings.json",
+            "gm-settings.json"
+          ]
         },
         {
           "version": "0.2.13",
@@ -1854,7 +1874,11 @@ window.WHALELIFE_CATALOG = {
           "sha256": "f8e66bcee316d4315ac6653bbb08235ba2c16c6c02624957fe414db8e8556270",
           "dependencies": {
             "games": "0.1.15"
-          }
+          },
+          "mutableJson": [
+            "game-settings.json",
+            "gm-settings.json"
+          ]
         },
         {
           "version": "0.2.12",

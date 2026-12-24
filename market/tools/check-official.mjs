@@ -23,8 +23,22 @@ for (const entry of catalog.community) {
   assert.equal(entry.icon, "assets/community-icons/" + inspectCommunityIcon(bytes).sha256 + ".png", entry.id + ": icon digest mismatch");
 }
 const reviewedCommunity = reviewedCommunityEntries(catalog);
+// One reviewed archive may target several systems. Its writable defaults must
+// stay the same even when each target has a different minimum host version.
+export function checkCommunitySettings(entry) {
+  const byDigest = new Map();
+  for (const release of entry.verifiedReleases ?? []) {
+    const paths = (release.mutableJson ?? []).toSorted();
+    if (byDigest.has(release.sha256)) {
+      assert.deepEqual(paths, byDigest.get(release.sha256),
+        entry.id + " v" + release.version + ": 同一发行包的 mutableJson 必须一致");
+    }
+    byDigest.set(release.sha256, paths);
+  }
+}
 const packagedIds = new Set(reviewedCommunity.map(entry => entry.id));
 for (const entry of catalog.community) {
+  checkCommunitySettings(entry);
   // This listing predates the package requirement and only provides manual instructions.
   if (entry.id === "color-note" && entry.repository === "https://github.com/iinukami/whalelife-community-color-note") continue;
   assert.ok(packagedIds.has(entry.id), entry.id + ": 新收录社区插件至少需要一个已审核发行包");
@@ -47,7 +61,7 @@ const ids = Array.from(official, plugin => plugin.id);
 assert.equal(new Set(ids).size, ids.length, "Duplicate official plugin id");
 assert.deepEqual(manifest.plugins.map(plugin => plugin.id), ids, "Catalog and manifest order differ");
 
-function checkInventory(digest, preserved = [], shared = false) {
+function checkInventory(digest, preserved = [], shared = false, mutableJson = []) {
   assert.match(digest, /^[a-f0-9]{64}$/);
   const raw = readFileSync(new URL("../inventories/" + digest + ".json", import.meta.url));
   assert.equal(createHash("sha256").update(raw).digest("hex"), digest);
@@ -70,6 +84,9 @@ function checkInventory(digest, preserved = [], shared = false) {
     assert.match(sha256, /^[a-f0-9]{64}$/);
   }
   assert.ok(inventory.files.some(file => file.path === "plugin.yaml"), "Missing plugin.yaml");
+  for (const path of mutableJson) {
+    assert.ok(inventory.files.some(file => file.path === path), "mutableJson 未命中发行包清单中的文件: " + path);
+  }
   return { sizeBytes: raw.length, fileCount: inventory.files.length };
 }
 
@@ -103,6 +120,7 @@ function sharedAsset(plugin, group) {
 for (const [index, plugin] of manifest.plugins.entries()) checkOfficialPlugin(plugin, official[index]);
 
 export function checkOfficialPlugin(plugin, card) {
+  assert.ok(!Object.hasOwn(card, "mutableJson"), plugin.id + ": mutableJson 请按发行包登记");
   assert.ok(!Object.hasOwn(plugin, "parentCompatibility") && !Object.hasOwn(card, "parentCompatibility"),
     plugin.id + ": parentCompatibility 须登记在社区子插件的发行记录中");
   assert.equal(plugin.name, card.name);
@@ -140,9 +158,10 @@ export function checkOfficialPlugin(plugin, card) {
     if (release.recognitionOnly === true) {
       assert.equal(release.delivery, "inventory");
       assert.equal(release.inventoryPath, "market/inventories/" + release.sha256 + ".json");
-      assert.deepEqual(checkInventory(release.sha256, preserved), { sizeBytes: release.sizeBytes, fileCount: release.fileCount });
+      assert.deepEqual(checkInventory(release.sha256, preserved, false, release.mutableJson),
+        { sizeBytes: release.sizeBytes, fileCount: release.fileCount });
     } else if (release.delivery === "github-release") {
-      assert.equal(checkInventory(release.inventorySha256, preserved, !!sharedSource).fileCount, release.fileCount);
+      assert.equal(checkInventory(release.inventorySha256, preserved, !!sharedSource, release.mutableJson).fileCount, release.fileCount);
       const asset = sharedSource ?? release;
       const base = repo.href + "/releases/download/v" + release.version + "/" +
         [plugin.id, release.version, asset.platform, asset.arch].join("-");

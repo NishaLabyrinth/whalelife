@@ -8,7 +8,8 @@ import { test } from "node:test";
 import { compatibleHostFloor, compareVersions } from "../core/package-host-range.ts";
 import { officialUpdateEntries } from "../core/official-update-registry.ts";
 
-const { catalog, checkOfficialPlugin } = await import(new URL("../market/tools/check-official.mjs", import.meta.url).href);
+const { catalog, checkOfficialPlugin, checkCommunitySettings } =
+  await import(new URL("../market/tools/check-official.mjs", import.meta.url).href);
 const registry = JSON.parse(readFileSync(new URL("../market/official-releases.json", import.meta.url), "utf8"));
 function fixture(id: string) {
   const plugin = registry.plugins.find((p: {id: string}) => p.id === id);
@@ -20,6 +21,22 @@ function fixture(id: string) {
   const check = (...verifiedReleases: unknown[]) => checkOfficialPlugin({ ...plugin, verifiedReleases }, { ...card, version: windows.version });
   return { plugin, windows, linux, check };
 }
+
+test("market requires the same mutable settings on all targets of one community archive", () => {
+  const paths = ["game-settings.json", "gm-settings.json"];
+  const windows = { version: "1.0.0", platform: "win32", sha256: "a".repeat(64), mutableJson: paths };
+  const linux = { ...windows, platform: "linux" };
+  const check = (second: unknown) => checkCommunitySettings({ id: "games/sample", verifiedReleases: [windows, second] });
+  check({ ...linux, mutableJson: paths.toReversed() });
+  check({ ...linux, sha256: "b".repeat(64), mutableJson: undefined });
+  assert.throws(() => check({ ...linux, mutableJson: undefined }), /mutableJson/);
+  assert.throws(() => check({ ...linux, mutableJson: paths.slice(1) }), /mutableJson/);
+});
+
+test("market rejects mutable settings missing from the reviewed official inventory", () => {
+  const { windows, check } = fixture("games");
+  assert.throws(() => check({ ...windows, mutableJson: ["missing-defaults.json"] }), /mutableJson/);
+});
 
 test("one official archive can be reviewed for distinct platforms in any order", () => {
   const { plugin, windows, linux, check } = fixture("games");
