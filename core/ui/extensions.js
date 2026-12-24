@@ -11,7 +11,8 @@ export const extensionKey = (path) => "extension:" + encodeURIComponent(path);
 export const pluginKey = (id) => "plugin:" + encodeURIComponent(id);
 export const extensionEntries = (status) => (status?.pluginPages ?? []).filter((p) => status.plugins?.some((plugin) => plugin.id === p.owner && plugin.status === "active"));
 const statusName = (status) => ({ active: "运行中", stopped: "已停用", blocked: "等待依赖", failed: "加载失败", loading: "加载中" })[status] || status;
-const badge = (p) => `<span class="badge ${p.status === "active" ? "green" : p.status === "failed" ? "red" : ""}">${e(statusName(p.status))}</span>`;
+const badge = (p) => `<span ${p.status === "active" ? `data-plugin-process="${e(p.id)}"` : ""} class="badge ${p.status === "active" ? "green" : p.status === "failed" ? "red" : ""}">${e(statusName(p.status))}</span>`;
+const memory = (p) => `<small data-plugin-rss="${e(p.id)}" title="插件进程的常驻内存（RSS），不含外部程序。点击顶部刷新可更新读数。"></small>`;
 const belongs = (id, parent) => id === parent || id.startsWith(parent + "/");
 const decode = (value) => { try { return decodeURIComponent(value); } catch { return ""; } };
 const plugins = (status) => extensionPlugins(status || { plugins: [] });
@@ -75,8 +76,10 @@ export function pluginCard(status, p, state) {
   const grouped = pluginGroup(status, p.id)?.id === p.id;
   const children = plugins(status).filter(c => c.id !== p.id && belongs(c.id, p.id));
   const childMenu = grouped && children.length ? `<details class="plugin-card-children"><summary>${children.length} 个子插件 ${renderChildUpdates(state, p.id)}</summary>
-    ${children.map(child => `<div class="plugin-card-child"><span class="store-name-line">${manageIcon(state, child, true)}<a href="#${pluginKey(child.id)}">${e(child.name || child.id)}</a>${renderManageBadgeSlot(state, child.id)}</span>${renderManageSlot(state, child.id)}</div>`).join("")}</details>` : "";
-  return `<article class="panel plugin-card ${p.id.includes("/") ? "child" : ""}"><div class="row">${manageIcon(state, p)}<div class="store-name-line"><h3>${e(p.name || p.id)}</h3>${renderManageBadgeSlot(state, p.id)}</div><div class="spacer"></div>${badge(p)}</div><code>${e(p.id)} · v${e(p.version || "0.1.0")}</code><p class="${p.error ? "plugin-error" : ""}">${e(p.error || p.description || "扩展插件")}</p><footer>${grouped ? `<a class="btn small" href="#${pluginKey(p.id)}">${icon("sliders")}打开 / 管理</a>` : extensionSettings(status, p.id)}${actions(p)}${renderManageSlot(state, p.id)}${!grouped && p.id.includes("/") ? '<small class="plugin-child-count">子插件</small>' : ""}</footer>${childMenu}</article>`;
+    ${children.map(child => `<div class="plugin-card-child"><span class="store-name-line">${manageIcon(state, child, true)}<a href="#${pluginKey(child.id)}">${e(child.name || child.id)}</a>${renderManageBadgeSlot(state, child.id)}${badge(child)}${memory(child)}</span>${renderManageSlot(state, child.id)}</div>`).join("")}</details>` : "";
+  return `<article class="panel plugin-card ${p.id.includes("/") ? "child" : ""}"><div class="row">${manageIcon(state, p)}<div class="store-name-line"><h3>${e(p.name || p.id)}</h3>${renderManageBadgeSlot(state, p.id)}</div><div class="spacer"></div>${badge(p)}</div>
+    <div class="plugin-card-meta"><code>${e(p.id)} · v${e(p.version || "0.1.0")}</code>${memory(p)}</div>
+    <p class="${p.error ? "plugin-error" : ""}">${e(p.error || p.description || "扩展插件")}</p><footer>${grouped ? `<a class="btn small" href="#${pluginKey(p.id)}">${icon("sliders")}打开 / 管理</a>` : extensionSettings(status, p.id)}${actions(p)}${renderManageSlot(state, p.id)}${!grouped && p.id.includes("/") ? '<small class="plugin-child-count">子插件</small>' : ""}</footer>${childMenu}</article>`;
 }
 export function bindPluginActions(app) {
   if (app.state) bindManageActions(app);

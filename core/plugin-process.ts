@@ -6,8 +6,9 @@ import { fork, type ChildProcess } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { PluginRPC } from "./plugin-rpc.ts";
 import { forwardPluginHttp, type PluginHttpEndpoint } from "./plugin-http-bridge.ts";
+import type { HibernationSettings } from "./plugin-hibernation.ts";
 
-export type PluginRuntimeOptions = { startupTimeoutMs?: number; callTimeoutMs?: number; heartbeatTimeoutMs?: number; stopTimeoutMs?: number; maxOldGenerationSizeMb?: number; callTimeouts?: Record<string, number> };
+export type PluginRuntimeOptions = { hibernation?: HibernationSettings; startupTimeoutMs?: number; callTimeoutMs?: number; heartbeatTimeoutMs?: number; stopTimeoutMs?: number; maxOldGenerationSizeMb?: number; callTimeouts?: Record<string, number> };
 const defaults = { startupTimeoutMs: 15000, callTimeoutMs: 600000, heartbeatTimeoutMs: 5000, stopTimeoutMs: 1000, maxOldGenerationSizeMb: 256 };
 export const defaultCallTimeoutMs = defaults.callTimeoutMs;
 /** 调用时长的合法范围（毫秒）：与插件运行配置的校验保持一致。 */
@@ -37,6 +38,7 @@ export function pluginRuntimeOptions(input: PluginRuntimeOptions = {}) {
 }
 
 export class PluginProcess {
+  rssBytes: number | null = null;
   private child: ChildProcess;
   private peer: PluginRPC;
   private lastPulse = 0;
@@ -64,6 +66,8 @@ export class PluginProcess {
     let prepared!: () => void, failed!: (error: Error) => void;
     this.ready = new Promise((resolve, reject) => { prepared = resolve; failed = reject; }); void this.ready.catch(() => {});
     this.child.on("message", (message: any) => {
+      if ((message.type === "ready" || message.type === "pulse") &&
+          Number.isSafeInteger(message.rssBytes) && message.rssBytes > 0) this.rssBytes = message.rssBytes;
       if (message.type === "ready") {
         // start() covers process creation. Monitor from worker readiness, before plugin import.
         this.lastPulse = performance.now();
@@ -94,6 +98,9 @@ export class PluginProcess {
     this.peer.bind("kernel", kernel);
   }
   get pid() { return this.child.pid; }
+  async idleCheck(): Promise<"ready" | "busy" | "resident"> {
+    return this.peer.call("entry", "idleCheck");
+  }
   private checkHeartbeat() {
     if (this.closing || this.faulted || this.dead) return;
     const remaining = this.options.heartbeatTimeoutMs - (performance.now() - this.lastPulse);
@@ -110,7 +117,10 @@ export class PluginProcess {
   async start(directory: string) {
     let timer: NodeJS.Timeout | undefined;
     const deadline = new Promise<never>((_, reject) => { timer = setTimeout(() => { const error = Error("插件初始化超时，已切割"); this.fault(error); reject(error); }, this.options.startupTimeoutMs); });
-    try { await Promise.race([(async () => { await this.ready; await this.peer.call("entry", "start", [this.peer.expose(this.peerObject()), directory]); })(), deadline]); }
+    try { return await Promise.race([(async () => {
+      await this.ready;
+      return this.peer.call("entry", "start", [this.peer.expose(this.peerObject()), directory]);
+    })(), deadline]); }
     finally { clearTimeout(timer); }
   }
   private peerObject() {

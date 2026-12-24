@@ -15,6 +15,7 @@ import { proxyURL, timeoutSeconds, withModelResponse } from "./model-http.ts";
 import { normalizeProxyURL, proxyAddressError, redactProxyURL } from "./network-proxy.ts";
 import { defaultDownloadMode, normalizeDownloadSettings, type DownloadSettings } from "./download-sources.ts";
 import { defaultCallTimeoutMs, validCallTimeout, validCallTimeoutId } from "./plugin-process.ts";
+import { normalizeHibernation, type HibernationSettings } from "./plugin-hibernation.ts";
 import type { ModelConnection } from "./model-connection.ts";
 import type { ModelPreset } from "./plugin-api.ts";
 import { modelContextMetadata } from "./model-context.ts";
@@ -772,15 +773,32 @@ export class ModelConfig {
     this.queue = task.catch(() => {});
     return task;
   }
-  /** 插件调用时长：全局 callTimeoutMs（重启宿主后生效）与单插件覆盖 callTimeouts（reload 该插件后生效）。 */
-  pluginRuntimeSettings() {
+  private readRuntimeSettings() {
     let raw: string;
     try {
       raw = readFileSync(this.file, "utf8");
     } catch {
       throw new ModelConfigError("无法读取插件运行设置，请检查配置文件和权限。", 500);
     }
-    return this.runtimeSettingsFrom(parseConfig(raw), hash(raw));
+    return { disk: parseConfig(raw), revision: hash(raw) };
+  }
+  pluginHibernationSettings() {
+    const { disk, revision } = this.readRuntimeSettings();
+    return { revision, ...normalizeHibernation(disk.plugin_runtime?.hibernation) };
+  }
+  setPluginHibernationSettings(revision: string, input: HibernationSettings) {
+    return this.changeRuntimeSettings(revision, "插件休眠设置已保存", (disk) => {
+      try {
+        disk.plugin_runtime = { ...disk.plugin_runtime, hibernation: normalizeHibernation(input) };
+      } catch (error) {
+        throw new ModelConfigError((error as Error).message);
+      }
+    }).then(({ disk, revision }) => ({ revision, ...normalizeHibernation(disk.plugin_runtime.hibernation) }));
+  }
+  /** 插件调用时长：全局 callTimeoutMs（重启宿主后生效）与单插件覆盖 callTimeouts（reload 该插件后生效）。 */
+  pluginRuntimeSettings() {
+    const { disk, revision } = this.readRuntimeSettings();
+    return this.runtimeSettingsFrom(disk, revision);
   }
   private runtimeSettingsFrom(disk: any, revision: string) {
     const runtime = disk.plugin_runtime && typeof disk.plugin_runtime === "object" && !Array.isArray(disk.plugin_runtime)
@@ -796,11 +814,7 @@ export class ModelConfig {
     };
   }
   setPluginRuntimeSettings(revision: string, input: { callTimeoutMs?: number; overrides?: Record<string, number | null> }) {
-    const task = this.queue.then(async () => {
-      const raw = await readFile(this.file, "utf8");
-      if (!revision || hash(raw) !== revision)
-        throw new ModelConfigError("插件运行设置已变化，请刷新后重新编辑", 409);
-      const disk = parseConfig(raw);
+    return this.changeRuntimeSettings(revision, "插件调用时长设置已保存", (disk) => {
       const current = this.runtimeSettingsFrom(disk, revision);
       const callTimeoutMs = input.callTimeoutMs === undefined ? current.callTimeoutMs : input.callTimeoutMs;
       if (!validCallTimeout(callTimeoutMs)) throw new ModelConfigError("调用时长无效");
@@ -818,9 +832,18 @@ export class ModelConfig {
       // 全是默认值且没有别的插件运行字段时，不把这段写进配置。
       if (callTimeoutMs === defaultCallTimeoutMs && !stored.callTimeouts && Object.keys(stored).length === 1) delete disk.plugin_runtime;
       else disk.plugin_runtime = stored;
-      await this.persist(disk, revision, "插件调用时长设置已保存");
+    }).then(({ disk, revision }) => this.runtimeSettingsFrom(disk, revision));
+  }
+  private changeRuntimeSettings(revision: string, message: string, update: (disk: any) => void) {
+    const task = this.queue.then(async () => {
+      const raw = await readFile(this.file, "utf8");
+      if (!revision || hash(raw) !== revision)
+        throw new ModelConfigError("插件运行设置已变化，请刷新后重新编辑", 409);
+      const disk = parseConfig(raw);
+      update(disk);
+      await this.persist(disk, revision, message);
       this.config.plugin_runtime = disk.plugin_runtime;
-      return this.runtimeSettingsFrom(disk, this.revision);
+      return { disk, revision: this.revision };
     }).catch((error) => {
       if (error instanceof ModelConfigError) throw error;
       this.logger.error("插件运行设置保存失败", { error });

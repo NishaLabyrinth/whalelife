@@ -65,8 +65,8 @@ export async function startWeb(config: any, services: any, runtime: any) {
   const official = new OfficialPlugins(runtime);
   const cacheDiagnostics = new CacheDiagnostics(services.modelConfig, services.executionArchive?.root);
   const lifetime = new AbortController();
-  // 同一宿主的下一笔超时设置必须等到上一笔完成重载，避免在进程切换时跳过新值。
-  let timeoutWrites = Promise.resolve();
+  // 等上一笔运行设置完成热应用或重载，再处理下一笔，避免在进程切换时跳过新值。
+  let runtimeWrites = Promise.resolve();
   let lastCommunityReviews: ReviewedCommunityEntry[] | undefined;
   // 本轮输入信箱：本轮还在跑时网页端可以往里塞话，等下一次请求模型前生效。
   // 按「轮」存，不按会话：两个窗口同时跑同一会话时，A 的补充不会落进 B 的回合。
@@ -188,6 +188,7 @@ export async function startWeb(config: any, services: any, runtime: any) {
     "console-access.js",
     "network-settings.js",
     "plugin-timeouts.js",
+    "plugin-hibernation.js",
     "personas.js",
     "persona-transfer.js",
     "memory.js",
@@ -414,6 +415,34 @@ export async function startWeb(config: any, services: any, runtime: any) {
           : undefined;
         return send(200, await testProxyConnection("https://github.com", 15_000, candidate));
       }
+      if (pathname === "/api/plugin-hibernation" && (req.method === "GET" || req.method === "POST")) {
+        const current = services.modelConfig.pluginHibernationSettings();
+        const view = (value: typeof current) => ({ ...value, plugins: runtime.hibernationSnapshot() });
+        if (req.method === "GET") return send(200, view(current));
+        if (req.headers["content-type"]?.split(";")[0].trim().toLowerCase() !== "application/json")
+          return send(415, { error: "请使用 JSON 提交插件休眠设置。" });
+        const input = await body(req);
+        if (!input || typeof input.revision !== "string" || typeof input.enabled !== "boolean" ||
+            !Number.isSafeInteger(input.idleMinutes) || !Array.isArray(input.alwaysOn) ||
+            !input.alwaysOn.every(validPluginId) || Object.keys(input).length !== 4)
+          return send(400, { error: "插件休眠设置格式无效。" });
+        if (input.revision !== current.revision)
+          return send(409, { error: "插件运行设置已变化，请刷新后重新编辑。" });
+        const write = runtimeWrites.then(async () => {
+          // 已卸载插件的旧选择可保留或移除，不能预先为未安装的插件添加选择。
+          const allowed = new Set(current.alwaysOn);
+          for (const plugin of runtime.list()) if (!plugin.builtin) allowed.add(plugin.id);
+          for (const id of input.alwaysOn) if (!allowed.has(id))
+            return send(404, { error: "找不到已安装的扩展插件：" + id.slice(0, 80) });
+          const { revision, ...settings } = input;
+          const saved = await services.modelConfig.setPluginHibernationSettings(revision, settings);
+          const { enabled, idleMinutes, alwaysOn } = saved;
+          await runtime.setHibernation({ enabled, idleMinutes, alwaysOn });
+          send(200, view(saved));
+        });
+        runtimeWrites = write.catch(() => {});
+        return await write;
+      }
       if (pathname === "/api/plugin-runtime" && (req.method === "GET" || req.method === "POST")) {
         const current = services.modelConfig.pluginRuntimeSettings();
         const view = (value: typeof current) => ({ ...value, defaultCallTimeoutMs, bounds: callTimeoutBounds,
@@ -452,7 +481,7 @@ export async function startWeb(config: any, services: any, runtime: any) {
         }
         if (patch.callTimeoutMs === undefined && patch.overrides === undefined)
           return send(400, { error: "没有要保存的插件运行设置。" });
-        const write = timeoutWrites.then(async () => {
+        const write = runtimeWrites.then(async () => {
           const saved = await services.modelConfig.setPluginRuntimeSettings(current.revision, patch);
           // 单插件覆盖马上交给运行时（对该插件 reload 后生效）；全局值要重启宿主才生效，这里不动。
           if (patch.overrides !== undefined) runtime?.setPluginCallTimeouts?.(saved.callTimeouts);
@@ -475,7 +504,7 @@ export async function startWeb(config: any, services: any, runtime: any) {
           }
           return { ...view(saved), ...(reloaded ? { reloaded } : {}) };
         });
-        timeoutWrites = write.then(() => {}, () => {});
+        runtimeWrites = write.then(() => {}, () => {});
         return send(200, await write);
       }
       const icon = /^\/api\/market-icons\/([a-f0-9]{64})\.png$/.exec(pathname);
