@@ -2,7 +2,7 @@
   "official": [
     {
       "id": "qq",
-      "version": "0.32.0",
+      "version": "0.32.1",
       "name": "QQ",
       "author": "iinukami 和贡献者",
       "description": "与白名单好友收发 QQ 私聊，支持视听理解的视频采样，并为插件提供私聊和授权群聊的文件发送接口。Windows x64 支持桌面接入，Linux x64 和 ARM64 需自备 OneBot v11 正向 WebSocket 服务。",
