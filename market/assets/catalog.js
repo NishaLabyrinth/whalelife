@@ -1069,17 +1069,37 @@ window.WHALELIFE_CATALOG = {
     },
     {
       "id": "peek",
-      "version": "0.1.9",
+      "version": "0.1.10",
       "name": "看屏",
       "author": "SSSSmallSlimeSmile",
-      "description": "按画面变化取帧，也可查看本地动图和图片。需要 Python 3、Pillow 和 NumPy。Linux 抓屏需 X11 和 mss，仅支持整屏。",
+      "description": "按画面变化取帧，也可查看本地动图和图片。需要 Python 3、Pillow 和 NumPy。Linux 抓屏需 X11 和 mss，仅支持整屏。若升级提示 shots 目录归属，请先停用并将该目录移到插件外备份。",
       "repository": "https://github.com/SSSSmallSlimeSmile/whalelife-plugin-peek",
-      "installation": "https://github.com/SSSSmallSlimeSmile/whalelife-plugin-peek/blob/c8edf9bf5283a181d496aeea4b1325018515d404/README.md",
+      "installation": "https://github.com/SSSSmallSlimeSmile/whalelife-plugin-peek/blob/826c5b0153ec22e5f3c4cf0d7c43e0d1fd9be855/README.md",
       "feedback": "https://github.com/SSSSmallSlimeSmile/whalelife-plugin-peek/issues",
       "dependencies": [],
       "collected": "2026-11-26",
       "stars": 0,
       "verifiedReleases": [
+        {
+          "version": "0.1.10",
+          "hostRange": "0.1.5",
+          "platform": "win32",
+          "arch": "x64",
+          "assetUrl": "https://github.com/SSSSmallSlimeSmile/whalelife-plugin-peek/releases/download/v0.1.10/peek-0.1.10.wlpkg.gz",
+          "sizeBytes": 116159,
+          "sha256": "b13e0e90ad39c02c823d1837a66549453dc57e8b1d764261a4205a4f972fa099",
+          "dependencies": {}
+        },
+        {
+          "version": "0.1.10",
+          "hostRange": "0.1.26",
+          "platform": "linux",
+          "arch": "x64",
+          "assetUrl": "https://github.com/SSSSmallSlimeSmile/whalelife-plugin-peek/releases/download/v0.1.10/peek-0.1.10.wlpkg.gz",
+          "sizeBytes": 116159,
+          "sha256": "b13e0e90ad39c02c823d1837a66549453dc57e8b1d764261a4205a4f972fa099",
+          "dependencies": {}
+        },
         {
           "version": "0.1.9",
           "hostRange": "0.1.5",
@@ -2706,6 +2726,31 @@ window.WHALELIFE_CATALOG = {
         }
       ],
       "icon": "assets/community-icons/4a1514c64ab724d1faacbd5110fe40cd8e97a550185066bea27bf831ca97753b.png"
+    },
+    {
+      "id": "dafeiyu",
+      "version": "0.12.0",
+      "name": "鲸语·桌宠",
+      "author": "zzs-awa",
+      "description": "桌面立绘、气泡和文字对话，记忆与会话保存在 WhaleLife。首次启用从 GitHub 下载约 151 MiB 的 Electron。后续更新若提示目录归属，请先停用并移出备份 desktop/.user-data 和 desktop/logs。",
+      "repository": "https://github.com/zzs-awa/projects",
+      "installation": "https://github.com/zzs-awa/projects/blob/d388d94ca50db6edb1af090887bf9d558c79877d/README.md",
+      "feedback": "https://github.com/zzs-awa/projects/issues",
+      "dependencies": [],
+      "collected": "2026-12-24",
+      "stars": 0,
+      "verifiedReleases": [
+        {
+          "version": "0.12.0",
+          "hostRange": "0.1.17",
+          "platform": "win32",
+          "arch": "x64",
+          "assetUrl": "https://github.com/zzs-awa/projects/releases/download/v0.12.0/dafeiyu-0.12.0.wlpkg.gz",
+          "sizeBytes": 250448421,
+          "sha256": "ad91960a0870c950d113fbd7dd6ebc4ffb6dd9ce5d0704e3f4aaa20440222897",
+          "dependencies": {}
+        }
+      ]
     }
   ]
 };
