@@ -1069,17 +1069,43 @@ window.WHALELIFE_CATALOG = {
     },
     {
       "id": "peek",
-      "version": "0.1.10",
+      "version": "0.1.11",
       "name": "看屏",
       "author": "SSSSmallSlimeSmile",
-      "description": "按画面变化取帧，也可查看本地动图和图片。需要 Python 3、Pillow 和 NumPy。Linux 抓屏需 X11 和 mss，仅支持整屏。旧版若提示无法确认目录归属，请先更新 WhaleLife。",
+      "description": "按画面变化取帧，也可查看本地动图和图片。需要 Python 3、Pillow 和 NumPy。Linux 抓屏需 X11 和 mss，仅支持整屏。旧宿主若提示 shots 目录归属，请先停用并备份旧截图，迁到 data/shots 时请勿覆盖已有文件。",
       "repository": "https://github.com/SSSSmallSlimeSmile/whalelife-plugin-peek",
-      "installation": "https://github.com/SSSSmallSlimeSmile/whalelife-plugin-peek/blob/826c5b0153ec22e5f3c4cf0d7c43e0d1fd9be855/README.md",
+      "installation": "https://github.com/SSSSmallSlimeSmile/whalelife-plugin-peek/blob/a80c87eb1d3d028dc20b45f87183ca51b63cc8a9/README.md",
       "feedback": "https://github.com/SSSSmallSlimeSmile/whalelife-plugin-peek/issues",
       "dependencies": [],
       "collected": "2026-11-26",
       "stars": 0,
       "verifiedReleases": [
+        {
+          "version": "0.1.11",
+          "hostRange": "0.1.5",
+          "platform": "win32",
+          "arch": "x64",
+          "assetUrl": "https://github.com/SSSSmallSlimeSmile/whalelife-plugin-peek/releases/download/v0.1.11/peek-0.1.11.wlpkg.gz",
+          "sizeBytes": 116911,
+          "sha256": "2192aa845d5a133b6a06f47933ac76472def476a583a445d86667caa95810cf9",
+          "dependencies": {},
+          "runtimePaths": [
+            "shots"
+          ]
+        },
+        {
+          "version": "0.1.11",
+          "hostRange": "0.1.26",
+          "platform": "linux",
+          "arch": "x64",
+          "assetUrl": "https://github.com/SSSSmallSlimeSmile/whalelife-plugin-peek/releases/download/v0.1.11/peek-0.1.11.wlpkg.gz",
+          "sizeBytes": 116911,
+          "sha256": "2192aa845d5a133b6a06f47933ac76472def476a583a445d86667caa95810cf9",
+          "dependencies": {},
+          "runtimePaths": [
+            "shots"
+          ]
+        },
         {
           "version": "0.1.10",
           "hostRange": "0.1.5",
