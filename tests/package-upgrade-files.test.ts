@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
-import { copyFile, mkdir, readFile, readdir, rename, symlink, writeFile } from "node:fs/promises";
+import { copyFile, link, mkdir, readFile, readdir, rename, symlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { createRequire, syncBuiltinESMExports } from "node:module";
 import { pathToFileURL } from "node:url";
@@ -13,6 +13,7 @@ import { inspectOfficialFiles, installOfficialFiles, recoverPendingPluginReplace
 import { temporaryDirectory } from "./temporary-directory.ts";
 import { boot, prepareHostTrial } from "../core/index.ts";
 import { beginUpdateDependencies } from "../core/package-update-journal.ts";
+import { directoryIdentity, renameDirectory } from "../core/instance-directory.ts";
 
 const hash = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
 async function put(base: string, path: string, data: string | Buffer) {
@@ -28,10 +29,10 @@ async function archive(root: string, files: Record<string, string>) {
   await put(root, ".artifacts/official-packages/" + spec.sha256 + ".wlpkg.gz", bytes);
   return {header, spec};
 }
-async function fixture(extra: Record<string,string> = {}) {
+async function fixture(extra: Record<string,string> = {}, previous: Record<string,string> = {}) {
   const root = await temporaryDirectory("whale-upgrade-files-");
   const manifest = "id: demo\nname: Demo\ndescription: Package upgrade fixture\nversion: ";
-  const old = await archive(root, {"plugin.yaml":manifest + "1.0.0", "old/entry.ts":"original"});
+  const old = await archive(root, {"plugin.yaml":manifest + "1.0.0", "old/entry.ts":"original", ...previous});
   const next = await archive(root, {"plugin.yaml":manifest + "1.1.0", "new/entry.ts":"replacement", ...extra});
   await installOfficialFiles(root, old.spec);
   return { root, base:join(root, old.spec.directory), cache:join(root, ".artifacts/official-packages"), old, next };
@@ -147,6 +148,68 @@ test("directory locks retry each swap once without repeating plugin migration or
   assert.equal((await readdir(cache)).length, 2);
 });
 
+test("更新和回滚只等待占用中的运行目录，保留退出期间写入的最后一份数据", async t => {
+  const {root, base, old, next, cache} = await fixture();
+  const paths = ["desktop/logs"], log = "desktop/logs/last.txt";
+  await put(base, log, "running");
+  const fs = createRequire(import.meta.url)("node:fs/promises") as typeof import("node:fs/promises");
+  const move = fs.rename, attempts = new Map<string, number>();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  t.mock.method(fs, "rename", async (from: string, to: string) => {
+    if (from === base) {
+      const count = (attempts.get(to) ?? 0) + 1;
+      attempts.set(to,count);
+      if (count === 5 && to.endsWith("original")) await put(base, log, "shutdown");
+      if (count <= 5) throw Object.assign(Error("still exiting"), {code:"EPERM"});
+    }
+    await move(from, to);
+  });
+  syncBuiltinESMExports();
+  const tx = await replaceOfficialFiles(root, {...old.spec,runtimePaths:paths}, {...next.spec,runtimePaths:paths});
+  assert.equal(await readFile(join(base,log),"utf8"),"shutdown");
+  await put(base, log, "trial");
+  await tx.rollback();
+  assert.equal(await readFile(join(base,log),"utf8"),"shutdown");
+  assert.equal(await readFile(join(base,"old/entry.ts"),"utf8"),"original");
+  const stage = join(cache,"updating-plugins.demo");
+  assert.deepEqual([...attempts], [[join(stage,"original"),6], [join(stage,"trial"),6]]);
+});
+
+test("运行目录持续被占用会限时退出，等待期间被调换的目录或新目标不能覆盖", async t => {
+  const root = await temporaryDirectory("whale-package-exit-");
+  const fs = createRequire(import.meta.url)("node:fs/promises") as typeof import("node:fs/promises");
+  const timers = createRequire(import.meta.url)("node:timers/promises") as typeof import("node:timers/promises");
+  const move = fs.rename;
+  let attempts = 0, waited = 0, onWait = async () => {};
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  t.mock.method(fs, "rename", async () => {
+    attempts++;
+    throw Object.assign(Error("busy"), {code:"EBUSY"});
+  });
+  t.mock.method(timers, "setTimeout", async (ms: number) => { waited += ms; await onWait(); });
+  syncBuiltinESMExports();
+  const from = join(root,"plugins/demo"), to = join(root,"stage/original");
+  await put(from,"state","saved");
+  await mkdir(dirname(to));
+  const id = await directoryIdentity(from);
+  const swap = () => renameDirectory(from,to,id,"stopped-plugin");
+  await assert.rejects(swap, /尝试 17 次/);
+  assert.equal(attempts,17);
+  assert.equal(waited,6000);
+  await assert.rejects(renameDirectory(from,to,id), /尝试 5 次/);
+  assert.equal(waited,6300);
+  attempts = 0;
+  onWait = () => put(to,"other","new");
+  await assert.rejects(swap, /目标目录已存在/);
+  assert.equal(await readFile(join(to,"other"),"utf8"),"new");
+  await move(to,join(root,"retained"));
+  onWait = async () => { await move(from,join(root,"original")); await put(from,"state","another"); };
+  await assert.rejects(swap, /待移动目录已被替换/);
+  assert.equal(attempts,2);
+  assert.equal(await readFile(join(root,"original/state"),"utf8"),"saved");
+  assert.equal(await readFile(join(from,"state"),"utf8"),"another");
+});
+
 test("a persistent lock leaves the verified rollback available for the next recovery attempt", async t => {
   const {root, base, stage, old} = await interruptFixture();
   const fs = createRequire(import.meta.url)("node:fs/promises") as typeof import("node:fs/promises");
@@ -204,6 +267,7 @@ test("仅有历史清单、没有旧包缓存的手动安装也可以更新并�
   // Load a private copy of this standalone reader so its immutable inventory path uses the test fixture.
   const modulePath = join(root, "core/official-package-files.ts");
   await copyFile(new URL("../core/official-package-files.ts", import.meta.url), modulePath);
+  await copyFile(new URL("../core/package-mutable-json.ts", import.meta.url), join(root, "core/package-mutable-json.ts"));
   await copyFile(new URL("../core/instance-directory.ts", import.meta.url), join(root, "core/instance-directory.ts"));
   await copyFile(new URL("../core/plugin-replacement-recovery.ts", import.meta.url), join(root, "core/plugin-replacement-recovery.ts"));
   await rename(join(root, ".artifacts/official-packages", spec.sha256 + ".wlpkg.gz"), join(root, "unused.gz"));
@@ -245,6 +309,96 @@ async function interruptFixture(prepared?: Awaited<ReturnType<typeof fixture>>) 
     new URL("../core/official-package-files.ts", import.meta.url).href, root, JSON.stringify(old.spec), JSON.stringify(next.spec), transactionId]);
   return {...fixtureState, stage:join(cache, "updating-plugins.demo")};
 }
+
+test("运行路径不允许链接、独立子插件或指向其他位置的硬链接", async () => {
+  const {root,base,old,next} = await fixture();
+  const target = join(root,"outside");
+  await put(target,"saved","untouched");
+  await put(base,"sub/other/plugin.yaml","id: other");
+  const replace = (path: string) => replaceOfficialFiles(root,{...old.spec,runtimePaths:[path]},
+    {...next.spec,runtimePaths:[path]});
+  await assert.rejects(replace("sub/other"));
+  assert.equal(await readFile(join(base,"sub/other/plugin.yaml"),"utf8"),"id: other");
+  await mkdir(join(base,"shots"));
+  await symlink(target,join(base,"shots/link"),"junction");
+  await assert.rejects(replace("shots"));
+  await rename(join(base,"shots/link"),join(root,"link"));
+  await link(join(target,"saved"),join(base,"shots/alias"));
+  await assert.rejects(replace("shots"));
+  assert.equal(await readFile(join(target,"saved"),"utf8"),"untouched");
+  assert.equal(await readFile(join(base,"old/entry.ts"),"utf8"),"original");
+  assert.equal(await readFile(join(base,"sub/other/plugin.yaml"),"utf8"),"id: other");
+});
+
+test("运行路径更新中断按回执恢复旧版或确认新版，保留正确的数据副本与独立子插件", async () => {
+  for (const committed of [false,true]) {
+    const prepared = await fixture();
+    const runtimePaths = ["desktop/.user-data","desktop/window.json","shots"];
+    Object.assign(prepared.old.spec,{runtimePaths});
+    Object.assign(prepared.next.spec,{runtimePaths});
+    const data = "desktop/.user-data/Default/session", window = "desktop/window.json";
+    await put(prepared.base,data,"original");
+    await put(prepared.base,window,'{ "x": 2 }');
+    await put(prepared.base,"shots/pic.png",Buffer.from([1,2,255]));
+    const {root,base,next,old} = await interruptFixture(prepared);
+    assert.equal(await readFile(join(base,data),"utf8"),"original");
+    await put(base,data,"trial");
+    await put(base,window,'{"x":3}');
+    await put(base,"sub/other/data/events","new independent data");
+    if (committed) await put(root,"config/community-installs.json",JSON.stringify({format:1,installs:[{
+      id:"demo",name:"demo",version:"1.1.0",sha256:next.spec.sha256,dependencies:[],transactionId,runtimePaths,
+    }]}));
+    const result = await recoverPendingPluginReplacements(root);
+    assert.equal(result[0].status,committed ? "committed" : "restored",JSON.stringify(result));
+    assert.deepEqual(await recoverPendingPluginReplacements(root),[]);
+    assert.equal((await inspectOfficialFiles(root,committed ? next.spec : old.spec)).state,"installed");
+    assert.equal(await readFile(join(base,data),"utf8"),committed ? "trial" : "original");
+    assert.equal(await readFile(join(base,window),"utf8"),committed ? '{"x":3}' : '{ "x": 2 }');
+    assert.deepEqual(await readFile(join(base,"shots/pic.png")),Buffer.from([1,2,255]));
+    assert.equal(await readFile(join(base,"sub/other/data/events"),"utf8"),"new independent data");
+  }
+});
+
+test("配置只允许两版共同审核的普通文件，冲突或链接不能覆盖现场", async () => {
+  const path = "ui/preferences.json", mutableJson = [path];
+  const {root, old, next, base} = await fixture({[path]:'{"option":false}'}, {[path]:'{"option":1}'});
+  const source = {...old.spec, mutableJson}, target = {...next.spec, mutableJson};
+  const file = join(base,path), local = '{"option":3}';
+  await put(base,path,local);
+  await assert.rejects(replaceOfficialFiles(root, old.spec, target), /不一致/);
+  await assert.rejects(replaceOfficialFiles(root, source, next.spec), /未审核/);
+  await assert.rejects(replaceOfficialFiles(root, source, target), /冲突/);
+  assert.equal(await readFile(file,"utf8"),local);
+  await put(base,path,"[]");
+  assert.equal((await inspectOfficialFiles(root,source)).state,"blocked");
+  await put(base,path,local);
+  await link(file, join(root,"shared.json"));
+  await assert.rejects(replaceOfficialFiles(root,source,target),/独立文件/);
+  assert.equal(await readFile(join(root,"shared.json"),"utf8"),local);
+  assert.equal(await readFile(join(base,"old/entry.ts"),"utf8"),"original");
+});
+
+test("更新中断后，按回执恢复旧版原件或接受新版合并配置，重复启动不再合并", async () => {
+  for (const committed of [false,true]) {
+    const path = "prefs.json", mutableJson = [path], local = '{ "name":"me", "n":1 }';
+    const prepared = await fixture({[path]:'{"name":"new","n":2,"added":true}'}, {[path]:'{"name":"old","n":1}'});
+    Object.assign(prepared.old.spec,{mutableJson});
+    Object.assign(prepared.next.spec,{mutableJson});
+    await put(prepared.base,path,local);
+    const {root, base, old, next} = await interruptFixture(prepared);
+    const merged = await readFile(join(base,path),"utf8");
+    assert.deepEqual(JSON.parse(merged),{name:"me",n:2,added:true});
+    if (committed) await put(root,"config/community-installs.json",JSON.stringify({format:1, installs:[{
+      id:"demo", name:"demo", version:"1.1.0", sha256:next.spec.sha256, dependencies:[], transactionId, mutableJson
+    }]}));
+    const result = await recoverPendingPluginReplacements(root);
+    assert.equal(result[0].status,committed ? "committed" : "restored", JSON.stringify(result));
+    assert.equal((await inspectOfficialFiles(root, committed ? next.spec : old.spec)).state,"installed");
+    assert.deepEqual(await recoverPendingPluginReplacements(root),[]);
+    assert.equal(await readFile(join(base,path),"utf8"),committed ? merged : local);
+    assert.equal(await readFile(join(base,"data/config.json"),"utf8"),"before migration");
+  }
+});
 
 test("宿主升级预检保留中断的插件更新和依赖记录，正式启动后恢复一次", async () => {
   const prepared = await fixture();

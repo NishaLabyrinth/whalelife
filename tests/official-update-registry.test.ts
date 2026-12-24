@@ -10,6 +10,51 @@ const release = (version: string) => ({ version, hostRange:"0.1.0", platform:"wi
 const local = { id:"demo", name:"Demo", repository, parentId:null, requiredPlugins:[], verifiedReleases:[release("1.0.0")] };
 const published = {...local, verifiedReleases:[release("1.1.0")]};
 
+test("runtime paths remain scoped to the exact official release and historical review", () => {
+  const resolve = (...verifiedReleases: unknown[]) => officialUpdateEntries(
+    {schemaVersion:1, plugins:[{...published, verifiedReleases}]}, [local])[0].verifiedReleases;
+  const runtimePaths = ["desktop/.user-data", "desktop/logs", "desktop/window.json", "shots"];
+  const row = {...release("1.1.0"), runtimePaths, mutableJson:["prefs.json"]};
+  const sha256 = "d".repeat(64);
+  const historical = {version:"0.9.0", platform:"win32", arch:"x64", hostRange:"0.1.0", dependencies:{},
+    delivery:"inventory", recognitionOnly:true, sha256, sizeBytes:500, fileCount:2, sourceCommit:"c".repeat(40),
+    inventoryPath:"market/inventories/" + sha256 + ".json", runtimePaths:["shots"], mutableJson:["prefs.json"]};
+  const [target, previous, shipped] = resolve(row, historical);
+  assert.deepEqual(target.runtimePaths, runtimePaths);
+  assert.notEqual(target.runtimePaths, runtimePaths);
+  assert.deepEqual(previous.runtimePaths, historical.runtimePaths);
+  assert.equal(previous.recognitionOnly, true);
+  assert.ok(!Object.hasOwn(shipped, "runtimePaths"));
+  assert.deepEqual(resolve({...row, runtimePaths:[]})[0].runtimePaths, []);
+  assert.throws(() => officialUpdateEntries({schemaVersion:1, plugins:[{...published, runtimePaths}]}, [local]), /runtimePaths/);
+  for (const invalid of [null, "shots", ["*"], ["../shots"], ["index.ts"], ["shots","shots"], ["prefs.json"]]) {
+    for (const review of [row, historical]) assert.throws(() => resolve({...review, runtimePaths:invalid}), /runtimePaths|运行数据路径/);
+  }
+});
+
+test("official mutable JSON declarations belong to one reviewed archive or historical inventory", () => {
+  const resolve = (...verifiedReleases: unknown[]) => officialUpdateEntries(
+    {schemaVersion:1, plugins:[{...published, verifiedReleases}]}, [local])[0].verifiedReleases;
+  const mutableJson = ["gm-settings.json", "game-settings.json"];
+  const row = {...release("1.1.0"), mutableJson};
+  const sha256 = "c".repeat(64);
+  const historical = {version:"0.9.0", platform:"win32", arch:"x64", hostRange:"0.1.0", dependencies:{},
+    delivery:"inventory", recognitionOnly:true, sha256, sizeBytes:500, fileCount:2, sourceCommit:"d".repeat(40),
+    inventoryPath:"market/inventories/" + sha256 + ".json", mutableJson:["game-settings.json"]};
+  const [target, previous, shipped] = resolve(row, historical);
+  assert.deepEqual(target.mutableJson, mutableJson);
+  assert.notEqual(target.mutableJson, mutableJson);
+  assert.deepEqual(previous.mutableJson, historical.mutableJson);
+  assert.equal(previous.recognitionOnly, true);
+  assert.equal(previous.assetUrl, undefined);
+  assert.ok(!Object.hasOwn(shipped, "mutableJson"));
+  assert.deepEqual(resolve({...row, mutableJson:[]})[0].mutableJson, []);
+  assert.throws(() => officialUpdateEntries({schemaVersion:1, plugins:[{...published, mutableJson}]}, [local]), /mutableJson/);
+  for (const invalid of [null, "name.json", ["*.json"], ["../file.json"], ["package.json"], ["same.json","same.json"]]) {
+    for (const review of [row, historical]) assert.throws(() => resolve({...review, mutableJson:invalid}), /mutableJson/);
+  }
+});
+
 test("published historical variants confer ownership only and must pin an inventory for the registered plugin", () => {
   const sha256 = "d".repeat(64);
   const historical = {version:"0.9.0", platform:"win32", arch:"x64", hostRange:"0.1.0", dependencies:{},

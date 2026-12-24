@@ -6,6 +6,7 @@ import { readFile } from "node:fs/promises";
 import { isDeepStrictEqual } from "node:util";
 import type { PackageEntry, PackageRelease } from "./official-plugins.ts";
 import { parseHostRange } from "./package-host-range.ts";
+import { mutableJsonPaths, runtimePaths } from "./package-mutable-json.ts";
 import { marketAsset, marketMetadata } from "./market-download.ts";
 import { validPluginId } from "./plugin-state.ts";
 
@@ -47,6 +48,8 @@ export function officialUpdateEntries(registry: any, known = local.plugins, sign
     const history = entry.verifiedReleases.flatMap(r => r.recognitionOnly ? [r] : r.inventorySha256
       ? [{ ...r, sha256: r.inventorySha256, recognitionOnly: true }] : []);
     if (!matches.length) return { ...entry, verifiedReleases: history };
+    if (Object.hasOwn(remote, "mutableJson")) throw Error("mutableJson 须登记在已审核发行包中：" + entry.id);
+    if (Object.hasOwn(remote, "runtimePaths")) throw Error("runtimePaths 须登记在已审核发行包中：" + entry.id);
     if (matches.length !== 1 || remote.repository !== entry.repository || remote.parentId !== entry.parentId || remote.name !== entry.name ||
         !Array.isArray(remote.requiredPlugins) || !remote.requiredPlugins.every((id: string) => known.some(e => e.id === id)) ||
         !Array.isArray(remote.preserve ?? []) || !(remote.preserve ?? []).every((p: unknown) => typeof p === "string") ||
@@ -56,7 +59,8 @@ export function officialUpdateEntries(registry: any, known = local.plugins, sign
     const seenInventory = new Set<string>();
     for (const published of remote.verifiedReleases) {
       if (!published || (!published.recognitionOnly && published.delivery !== "github-release" && published.delivery !== "inventory")) continue;
-      let r = published;
+      let r = published.mutableJson === undefined ? published : {...published, mutableJson:mutableJsonPaths(published.mutableJson)};
+      if (r.runtimePaths !== undefined) r = {...r, runtimePaths:runtimePaths(r.runtimePaths, r.mutableJson)};
       // Older catalogs omit conditional registration. Reuse the local review only for
       // the very same published record. An explicit remote list (including []) wins.
       if (r.conditionalBundledPluginIds === undefined) {
@@ -88,6 +92,8 @@ export function officialUpdateEntries(registry: any, known = local.plugins, sign
           seenInventory.add(key);
           releases.push({version:r.version, hostRange:r.hostRange, platform:r.platform, arch:r.arch,
             dependencies:r.dependencies, bundledPluginIds:r.bundledPluginIds, conditionalBundledPluginIds:r.conditionalBundledPluginIds,
+            ...(r.mutableJson !== undefined ? {mutableJson:r.mutableJson} : {}),
+            ...(r.runtimePaths !== undefined ? {runtimePaths:r.runtimePaths} : {}),
             sha256:r.sha256, recognitionOnly:true});
         }
         continue;

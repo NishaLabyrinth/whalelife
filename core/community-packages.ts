@@ -7,7 +7,7 @@ import { readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { parse } from "yaml";
 import { PluginPackages, type PackageEntry, type PackageRelease } from "./official-plugins.ts";
-import { directoryAt, isPackageDataPath, verifiedPackageManifests } from "./official-package-files.ts";
+import { directoryAt, isPackageDataPath, verifiedPackageManifests, verifyRuntimePath } from "./official-package-files.ts";
 import { reviewedCommunityEntries, isReservedPluginId } from "./community-reviews.ts";
 import { readPackageInstalls } from "./community-install-receipts.ts";
 import { assertPluginCompatibility } from "./plugin-compatibility.ts";
@@ -15,7 +15,7 @@ import { validPluginId } from "./plugin-state.ts";
 import type { Runtime } from "./runtime.ts";
 
 export type ReviewedCommunityRelease = Pick<PackageRelease,
-  "version" | "hostRange" | "platform" | "arch" | "dependencies" | "sha256" | "bundledPluginIds"> & {
+  "version" | "hostRange" | "platform" | "arch" | "dependencies" | "sha256" | "bundledPluginIds" | "mutableJson" | "runtimePaths"> & {
     assetUrl: string; sizeBytes: number; parentCompatibility?: "minimum";
   };
 export type ReviewedCommunityEntry = {
@@ -23,6 +23,7 @@ export type ReviewedCommunityEntry = {
   dependencies: string[]; verifiedReleases?: ReviewedCommunityRelease[];
 };
 const directory = (id: string) => "plugins/" + id.split("/").join("/sub/");
+const repositoryKey = (url: string) => url.replace(/\/$/, "").toLowerCase();
 const officialRegistry = JSON.parse(readFileSync(new URL("../market/official-releases.json", import.meta.url), "utf8"));
 const official: PackageEntry[] = officialRegistry.plugins;
 const catalog = JSON.parse(readFileSync(new URL("../market/catalog.json", import.meta.url), "utf8"));
@@ -36,26 +37,38 @@ function reviewedPackage(record: ReviewedCommunityEntry): PackageEntry {
     requiredPlugins:record.dependencies, verifiedReleases:record.verifiedReleases ?? []};
 }
 /** Only preserved data (including data belonging to a previously removed child) can occupy a fresh target. */
-async function available(root: string, id: string) {
+async function available(root: string, id: string, paths: readonly string[] = [], deep = false) {
   const base = await directoryAt(root, directory(id));
   if (!base) return;
-  async function inspect(dir: string) {
+  async function inspect(dir: string, prefix: string, runtime: readonly string[]) {
     for (const item of await readdir(dir, { withFileTypes: true })) {
-      const name = item.name.toLowerCase();
+      const path = prefix + item.name;
       if (item.isSymbolicLink()) throw Error("插件目录含有链接，无法确认文件归属。");
-      if (isPackageDataPath(name)) continue;
-      if (name !== "sub" || !item.isDirectory()) throw Error("目标目录已有程序文件或归属不明，已保留原文件。");
+      if (isPackageDataPath(path)) continue;
+      if (runtime.includes(path)) {
+        await verifyRuntimePath(join(dir, item.name), deep);
+        continue;
+      }
+      if (item.isDirectory() && (prefix || item.name.toLowerCase() !== "sub") && runtime.some(kept => kept.startsWith(path + "/"))) {
+        await inspect(join(dir, item.name), path + "/", runtime);
+        continue;
+      }
+      if (prefix || item.name.toLowerCase() !== "sub" || !item.isDirectory())
+        throw Error("目标目录已有程序文件或归属不明，已保留原文件。");
       for (const child of await readdir(join(dir, item.name), { withFileTypes: true })) {
         if (!child.isDirectory() || !validPluginId(child.name)) throw Error("现有子插件目录归属不明。");
-        await inspect(join(dir, item.name, child.name));
+        const childPrefix = item.name + "/" + child.name + "/";
+        await inspect(join(dir, item.name, child.name), "",
+          runtime.filter(path => path.startsWith(childPrefix)).map(path => path.slice(childPrefix.length)));
       }
     }
   }
-  await inspect(base);
+  await inspect(base, "", paths);
 }
 
 async function verify(root: string, entry: PackageEntry, release: PackageRelease) {
-  const { paths, manifests } = await verifiedPackageManifests(root, { directory: directory(entry.id), sha256: release.sha256 });
+  const { paths, manifests } = await verifiedPackageManifests(root,
+    { directory: directory(entry.id), sha256: release.sha256, mutableJson: release.mutableJson, runtimePaths: release.runtimePaths });
   const declared = new Set([entry.id, ...(release.bundledPluginIds ?? [])]);
   const seen = new Map<string, {sub?: string[]}>();
   for (const [path, bytes] of manifests) {
@@ -153,7 +166,9 @@ export async function installedCommunityPackages(runtime: Runtime, reviews: read
   for (const receipt of receipts?.community.values() ?? []) {
     // Follow the installed artifact even when the current catalog drops it or changes repositories.
     const review = known.get(receipt.id);
-    const releases = review?.verifiedReleases.filter(release => release.sha256 === receipt.sha256) ?? [];
+    const releases = review && (!receipt.repository || repositoryKey(receipt.repository) === repositoryKey(review.repository))
+      ? review.verifiedReleases.filter(r => r.sha256 === receipt.sha256 && r.version === receipt.version &&
+        (r.platform === process.platform || r.platform === "any") && (r.arch === process.arch || r.arch === "any")) : [];
     known.set(receipt.id, {id:receipt.id, name:receipt.name, parentId:null, community:true,
       repository:receipt.repository ?? (releases.length ? review!.repository : ""),
       requiredPlugins:receipt.dependencies, verifiedReleases:releases});
