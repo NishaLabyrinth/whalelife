@@ -109,9 +109,10 @@ function planNetworkProxy(settings: NetworkProxySettings | undefined, env: NodeJ
 export function networkProxyNeedsApply(settings: NetworkProxySettings | undefined, env: NodeJS.ProcessEnv = process.env): boolean {
   let next: ProxyState | undefined;
   try { next = planProxyState(settings, env); } catch {
-    // 解析不出来的设置没法整体应用，交给调用方原来的校验去报错；但直连回退是独立的一项：
-    // 运行中还开着、设置里已明确关掉时也算「需要处理」，否则会回「已保存」后继续直连。
-    return state?.directFallback === true && settings?.direct_fallback !== true;
+    // 解析不出来的设置没法整体应用：只要运行中还有一份代理在生效，就当作「需要处理」，
+    // 交给调用方的校验报错——否则这份坏设置会被静默保存、回 200，而运行值原样不动。
+    // 运行中本来就没有代理时不拦（历史遗留的无效地址照样能只改下载源，不被卡死）。
+    return state !== undefined;
   }
   if (!next) return state !== undefined;
   return !(state !== undefined && state.url === next.url && state.source === next.source &&

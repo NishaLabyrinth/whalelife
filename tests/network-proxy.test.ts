@@ -462,17 +462,19 @@ test("本体更新检查的清单请求标为公开下载：代理拒连时回�
   assert.equal(direct, 0);
 });
 
-test("设置解析不出来时，运行中的直连回退与「明确关闭」仍能比对出来并立刻停掉", t => {
+test("设置解析不出来时，运行中还有代理在生效就当作需要处理；没有运行中的代理才放过", t => {
   t.after(() => { configureNetworkProxy(undefined, {}); });
   configureNetworkProxy({ enabled: true, url: "http://127.0.0.1:9", direct_fallback: true }, {});
-  // 开着代理却清空地址、又没有环境变量：整份设置没法应用（plan 会抛），但回退这一项要比对得出来。
+  // 开着代理却清空地址、又没有环境变量：整份设置没法应用（plan 会抛）。运行中还有一份代理在生效，
+  // 这份坏设置就不能被当成「无需处理」——否则保存会回 200「已保存」而运行值原样不动。
   assert.equal(networkProxyNeedsApply({ enabled: true, url: "", direct_fallback: false }, {}), true);
-  assert.equal(networkProxyNeedsApply({ enabled: true, url: "", direct_fallback: true }, {}), false);
-  // 没有运行中的回退时不算「需要处理」，保持原来的 200（旧配置兼容）。
+  assert.equal(networkProxyNeedsApply({ enabled: true, url: "", direct_fallback: true }, {}), true);
+  // 把运行中的回退单独关掉，运行中的代理仍在：照样算需要处理。
   assert.equal(setRunningDirectFallback(false), true);
   assert.equal(summary().directFallback, false);
   assert.equal(setRunningDirectFallback(false), false);
-  assert.equal(networkProxyNeedsApply({ enabled: true, url: "", direct_fallback: false }, {}), false);
+  assert.equal(networkProxyNeedsApply({ enabled: true, url: "", direct_fallback: false }, {}), true);
+  // 运行中已经没有代理时不算「需要处理」（历史遗留的无效地址只改下载源照旧能保存）。
   configureNetworkProxy(undefined, {});
   assert.equal(networkProxyNeedsApply({ enabled: true, url: "", direct_fallback: false }, {}), false);
 });

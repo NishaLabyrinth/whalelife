@@ -528,3 +528,43 @@ test("设置整体应用不了时，用户明确关闭的回退直连仍会停�
   } finally { globalThis.fetch = original; }
   assert.deepEqual(calls, [false]);
 });
+
+test("运行中仍有代理时，磁盘上被改到应用不了的设置原样保存会报错，而不是回「已保存」", async t => {
+  const root = await temporaryDirectory("whale-direct-fallback-unappliable-");
+  const file = join(root, "config/config.json");
+  const envNames = ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"];
+  const savedEnv = new Map(envNames.map(name => [name, process.env[name]]));
+  for (const name of envNames) delete process.env[name];
+  let app: any;
+  t.after(async () => {
+    for (const [name, value] of savedEnv) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+    await app?.close();
+    configureNetworkProxy(undefined, {});
+    configureDownloadSources({ download_mode: "github" });
+  });
+  const setup = await bootWithNetwork(root, { enabled: true, url: "http://127.0.0.1:9", download_mode: "github", direct_fallback: true });
+  app = setup.app;
+  const { network } = setup;
+  const first = await network();
+  assert.equal(first.effective.enabled, true);
+  assert.equal(first.effective.directFallback, true);
+
+  // 运行期间外部改盘：地址清空（开着代理却没有可用地址 → 整体应用不了），回退开关没动。
+  const disk = JSON.parse(await readFile(file, "utf8"));
+  disk.network.url = "";
+  await writeFile(file, JSON.stringify(disk));
+  const seen = await network();
+  assert.equal(seen.settings.url, "");
+  assert.equal(seen.settings.direct_fallback, true);
+  assert.equal(seen.effective.url, "http://127.0.0.1:9"); // 运行中仍是旧代理
+
+  // 原样保存：不能回 200「已保存」而运行值原样不动；应报错，运行状态不变。
+  const rejected = await network({ revision: seen.revision, url: "", direct_fallback: true }, 400);
+  assert.match(rejected.error, /代理设置未生效/);
+  const after = await network();
+  assert.equal(after.effective.url, "http://127.0.0.1:9");
+  assert.equal(after.effective.directFallback, true);
+});
