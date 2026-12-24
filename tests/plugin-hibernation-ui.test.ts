@@ -17,10 +17,10 @@ function fixture() {
     { id: "host", status: "active", builtin: true },
   ] };
   const snapshot = {
-    revision: "first", enabled: false, idleMinutes: 5, alwaysOn: ["removed", "off", "group"],
+    revision: "first", enabled: false, idleMinutes: 5, alwaysOn: ["removed", "off", "group"], idleMinutesByPlugin: {},
     plugins: [
-      { id: "group", state: "running", eligible: true, rssBytes: 70.5 * 1024 ** 2 },
-      { id: "group/child", state: "running", eligible: true, rssBytes: null },
+      { id: "group", state: "running", eligible: true, rssBytes: 70.5 * 1024 ** 2, idleMinutes: 5, idleMode: "global", pluginIdleMinutes: null },
+      { id: "group/child", state: "running", eligible: true, rssBytes: null, idleMinutes: 30, idleMode: "plugin", pluginIdleMinutes: 30 },
       { id: "old", state: "running", eligible: false, reason: "监听 <事件>", rssBytes: 1024 ** 2 },
       { id: "off", state: "inactive", eligible: false, rssBytes: null },
     ],
@@ -84,7 +84,7 @@ test("plugin management shows each process including grouped children, without p
   await dialog.submit(draft);
   assert.equal(options.disabled, false);
   assert.deepEqual(calls, ["GET /api/plugin-hibernation", "POST /api/plugin-hibernation"]);
-  assert.deepEqual(payloads, [{ revision: "first", enabled: true, idleMinutes: 1440, alwaysOn: ["removed", "off", "group/child"] }]);
+  assert.deepEqual(payloads, [{ revision: "first", enabled: true, idleMinutes: 1440, alwaysOn: ["removed", "off", "group/child"], idleMinutesByPlugin: {} }]);
   assert.equal(badges[0].textContent, "休眠中");
   assert.equal(memory[0].textContent, "内存已释放");
   assert.match(button.innerHTML, /插件休眠 · 开/);
@@ -123,7 +123,7 @@ test("navigation discards late reads and a revision conflict does not erase an o
   const draft = new FormData();
   draft.set("idleMinutes", "1");
   await assert.rejects(dialog.submit(draft), /设置已变化/);
-  assert.deepEqual(payloads, [{ revision: "r2", enabled: false, idleMinutes: 1, alwaysOn: ["removed", "off"] }]);
+  assert.deepEqual(payloads, [{ revision: "r2", enabled: false, idleMinutes: 1, alwaysOn: ["removed", "off"], idleMinutesByPlugin: {} }]);
   assert.equal(dialog.body, before);
   assert.equal(options.disabled, false);
   assert.equal(draft.get("idleMinutes"), "1");
@@ -144,4 +144,37 @@ test("a transient read failure can be retried and an older host leaves existing 
   assert.ok(legacy.button.hidden);
   assert.equal(legacy.memory[0].textContent, "");
   assert.match(renderPlugins(legacy.app), /data-plugin-id="group" data-plugin-action="stop"/);
+});
+
+test("可休眠插件每行给出三档闲置时间（跟随全局 / 出厂默认 / 自定义），自定义才生效并校验分钟", async t => {
+  const { app, button, snapshot, dialog } = fixture();
+  const payloads: any[] = [];
+  t.mock.method(globalThis, "fetch", async (_path: string, init: RequestInit) => {
+    if (init.method === "POST") { payloads.push(JSON.parse(String(init.body))); return Response.json(snapshot); }
+    return Response.json(snapshot);
+  });
+  await bindPluginHibernation(app);
+  button.onclick();
+  assert.match(dialog.body, /name="idleMode:group/);
+  assert.match(dialog.body, /name="idleMode:group\/child/);
+  assert.match(dialog.body, /id="plugin-hibernation-search" placeholder="搜索插件名或 id"/);
+  assert.match(dialog.body, /id="plugin-hibernation-nomatch" class="pref-description" hidden/);
+  assert.match(dialog.body, /<option value="global"[^>]*>跟随全局<\/option>/);
+  assert.match(dialog.body, /<option value="plugin"[^>]*>出厂默认<\/option>/);
+  // group 没有出厂默认，不给这一项
+  assert.doesNotMatch(dialog.body, /name="idleMode:group"[\s\S]*?出厂默认[\s\S]*?name="idleMode:group\/child"/);
+  const draft = new FormData();
+  draft.set("idleMinutes", "5");
+  draft.set("idleMode:group", "custom");
+  draft.set("idleMinutesFor:group", "45");
+  draft.set("idleMode:group/child", "plugin");
+  await dialog.submit(draft);
+  assert.deepEqual(payloads.at(-1).idleMinutesByPlugin, { group: { mode: "custom", idleMinutes: 45 }, "group/child": { mode: "plugin" } });
+  draft.set("idleMinutesFor:group", "0");
+  await assert.rejects(dialog.submit(draft), /1–1440/);
+  draft.set("idleMinutesFor:group", "45");
+  draft.set("idleMode:group", "global");
+  draft.delete("idleMode:group/child");
+  await dialog.submit(draft);
+  assert.deepEqual(payloads.at(-1).idleMinutesByPlugin, {});
 });

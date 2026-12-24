@@ -12,8 +12,9 @@ import type { HibernationSettings } from "../core/plugin-hibernation.ts";
 import { startWeb } from "../core/web.ts";
 import { temporaryDirectory } from "./temporary-directory.ts";
 
-const defaults = { enabled: false, idleMinutes: 5, alwaysOn: [] };
-const custom = { enabled: true, idleMinutes: 1, alwaysOn: ["test/child"] };
+const defaults = { enabled: false, idleMinutes: 5, alwaysOn: [], idleMinutesByPlugin: {} };
+const custom: HibernationSettings = { enabled: true, idleMinutes: 1, alwaysOn: ["test/child"],
+  idleMinutesByPlugin: { test: { mode: "plugin" }, "test/child": { mode: "custom", idleMinutes: 30 } } };
 const timeouts = { startupTimeoutMs: 5000, callTimeoutMs: 20000, callTimeouts: { test: 1500 } };
 
 async function fixture(plugin_runtime?: object) {
@@ -121,10 +122,17 @@ test("无效、越界、内置及未安装的常驻选择不保存也不应用�
   assert.equal((await request(valid, "text/plain")).status, 415);
   for (const body of [null, {}, { revision, enabled: true }, { ...valid, enabled: "true" }, { ...valid, reload: true },
     ...[0, 1441, 1.5, "15"].map(idleMinutes => ({ ...valid, idleMinutes })),
-    ...[null, {}, ["../test"], [123], ["test", "test"]].map(alwaysOn => ({ ...valid, alwaysOn }))])
+    ...[null, {}, ["../test"], [123], ["test", "test"]].map(alwaysOn => ({ ...valid, alwaysOn })),
+    ...["x", [], 1, { test: null }, { test: {} }, { test: { mode: "nope" } }, { test: { mode: "plugin", idleMinutes: 30 } },
+      { test: { mode: "custom" } }, { test: { mode: "custom", idleMinutes: 0 } },
+      { test: { mode: "custom", idleMinutes: 1441 } }, { test: { mode: "custom", idleMinutes: 1.5 } },
+      { test: { mode: "custom", idleMinutes: 30, extra: 1 } }, { "../test": { mode: "plugin" } }]
+      .map(idleMinutesByPlugin => ({ ...valid, idleMinutesByPlugin }))])
     assert.equal((await request(body)).status, 400, JSON.stringify(body));
-  for (const id of ["web", "missing"])
+  for (const id of ["web", "missing"]) {
     assert.equal((await request({ ...valid, alwaysOn: [id] })).status, 404);
+    assert.equal((await request({ ...valid, idleMinutesByPlugin: { [id]: { mode: "plugin" } } })).status, 404);
+  }
   assert.deepEqual((await disk()).plugin_runtime, timeouts);
   assert.equal(applied.length, 0);
   const results = await Promise.all([request(valid), request({ ...valid, idleMinutes: 10 })]);
@@ -165,4 +173,29 @@ test("保存失败不热应用，热应用返回前不确认成功，后续窗�
   assert.equal((await second).status, 200);
   assert.deepEqual(applied, [custom, defaults]);
   assert.deepEqual((await disk()).plugin_runtime.hibernation, defaults);
+});
+
+test("单插件闲置时间三档：保存读回、旧页面不带该项也收、自定义分钟要校验", async (t) => {
+  const { request, disk, applied } = await apiFixture(t);
+  const { revision, ...initial } = (await request()).value;
+  assert.deepEqual(initial.idleMinutesByPlugin, {});
+  // 旧页面（不带 idleMinutesByPlugin）仍然保存成功（当时还没有覆盖，读回是空表）
+  const legacy = await request({ revision, enabled: true, idleMinutes: 5, alwaysOn: [] });
+  assert.equal(legacy.status, 200);
+  assert.deepEqual(legacy.value.idleMinutesByPlugin, {});
+  const next = await request({ revision: legacy.value.revision, enabled: true, idleMinutes: 5, alwaysOn: [],
+    idleMinutesByPlugin: { test: { mode: "custom", idleMinutes: 30 }, "test/child": { mode: "plugin" } } });
+  assert.equal(next.status, 200);
+  assert.deepEqual(next.value.idleMinutesByPlugin, { test: { mode: "custom", idleMinutes: 30 }, "test/child": { mode: "plugin" } });
+  assert.deepEqual((await disk()).plugin_runtime.hibernation.idleMinutesByPlugin,
+    { test: { mode: "custom", idleMinutes: 30 }, "test/child": { mode: "plugin" } });
+  assert.deepEqual(applied.at(-1)!.idleMinutesByPlugin, next.value.idleMinutesByPlugin);
+  // 旧页面在已有覆盖时保存：沿用现存的覆盖，不被清空
+  const legacy2 = await request({ revision: next.value.revision, enabled: true, idleMinutes: 5, alwaysOn: [] });
+  assert.equal(legacy2.status, 200);
+  assert.deepEqual(legacy2.value.idleMinutesByPlugin, { test: { mode: "custom", idleMinutes: 30 }, "test/child": { mode: "plugin" } });
+  // 已停用插件的旧档可以保留或删；只提交一项（没写的插件=跟随全局）
+  const back = await request({ revision: legacy2.value.revision, enabled: true, idleMinutes: 5, alwaysOn: [], idleMinutesByPlugin: {} });
+  assert.equal(back.status, 200);
+  assert.deepEqual(back.value.idleMinutesByPlugin, {});
 });

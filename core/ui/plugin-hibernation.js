@@ -37,16 +37,68 @@ function showSnapshot(app, button, data) {
   button.onclick = () => openSettings(app, button, data);
 }
 
+// 闲置时间三档：跟随全局 / 出厂默认（插件在 plugin.yaml 里声明 idleMinutes）/ 自定义。
+function idleControls(id, plugin, data) {
+  const setting = data.idleMinutesByPlugin?.[id];
+  const mode = setting?.mode === "custom" ? "custom" : setting?.mode === "plugin" ? "plugin" : "global";
+  const pluginDefault = Number.isFinite(plugin.pluginIdleMinutes) ? plugin.pluginIdleMinutes : null;
+  const options = [
+    `<option value="global"${mode === "global" ? " selected" : ""}>跟随全局</option>`,
+    ...(pluginDefault === null ? [] : [`<option value="plugin"${mode === "plugin" ? " selected" : ""}>出厂默认</option>`]),
+    `<option value="custom"${mode === "custom" ? " selected" : ""}>自定义</option>`,
+  ];
+  const shown = mode === "custom" ? setting.idleMinutes : mode === "plugin" && pluginDefault !== null ? pluginDefault : data.idleMinutes;
+  return `<span class="hibernation-idle"><select name="idleMode:${e(id)}" data-hibernation-mode="${e(id)}" aria-label="闲置时间">${options.join("")}</select>
+    <span class="hibernation-minutes"><input type="number" min="1" max="1440" step="1" name="idleMinutesFor:${e(id)}" value="${e(shown)}" aria-label="自定义闲置分钟" title="自定义闲置分钟（1–1440）"${mode === "custom" ? "" : " disabled"}><span class="hibernation-unit">分</span></span></span>`;
+}
+
+function bindIdleModes(app) {
+  const root = app.content.ownerDocument?.getElementById?.("plugin-hibernation-options");
+  const selects = root?.querySelectorAll?.("select[data-hibernation-mode]");
+  if (!selects?.length) return;
+  const sync = select => {
+    const input = root.querySelector(`input[name="idleMinutesFor:${select.dataset.hibernationMode}"]`);
+    if (input) input.disabled = select.value !== "custom";
+  };
+  for (const select of selects) select.addEventListener("change", () => sync(select));
+}
+
+// 搜索框：按插件名或 id 过滤候选行；被隐藏的行不卸载控件，表单里已填的内容照旧留用。
+function bindFilter(app) {
+  const root = app.content.ownerDocument?.getElementById?.("plugin-hibernation-options");
+  const search = root?.querySelector?.("#plugin-hibernation-search");
+  if (!search) return;
+  const items = [...root.querySelectorAll(".hibernation-item")];
+  const details = root.querySelector(".hibernation-unavailable");
+  const noMatch = root.querySelector("#plugin-hibernation-nomatch");
+  const apply = () => {
+    const q = search.value.trim().toLowerCase();
+    let shown = 0, inDetails = 0;
+    for (const item of items) {
+      const name = item.querySelector(".hibernation-name");
+      const hit = !q || (name?.textContent || "").toLowerCase().includes(q);
+      item.hidden = !hit;
+      if (!hit) continue;
+      shown++;
+      if (details?.contains?.(item)) inDetails++;
+    }
+    if (details && q && inDetails > 0) details.open = true;
+    if (noMatch) noMatch.hidden = !(q && shown === 0);
+  };
+  search.addEventListener("input", apply);
+}
+
 function settingsBody(data, names) {
   const choices = [], unavailable = [];
   const alwaysOn = new Set(data.alwaysOn);
-  for (const { id, eligible, reason } of data.plugins) {
+  for (const plugin of data.plugins) {
+    const { id, eligible, reason } = plugin;
     const name = names.get(id);
     const title = name && name !== id ? `${e(name)} <code>${e(id)}</code>` : e(id);
     if (eligible) {
-      choices.push(`<label class="hibernation-item"><input type="checkbox" name="alwaysOn" value="${e(id)}" ${alwaysOn.has(id) ? "checked" : ""}><span>${title}</span></label>`);
+      choices.push(`<div class="hibernation-item"><span class="hibernation-meta"><span class="hibernation-name">${title}</span><label class="hibernation-always"><input type="checkbox" name="alwaysOn" value="${e(id)}" ${alwaysOn.has(id) ? "checked" : ""}><span>保持常驻</span></label></span>${idleControls(id, plugin, data)}</div>`);
     } else {
-      unavailable.push(`<div class="hibernation-item"><span>${title}<small class="pref-description">${e(reason || "当前不支持休眠")}</small></span></div>`);
+      unavailable.push(`<div class="hibernation-item"><span class="hibernation-meta"><span class="hibernation-name">${title}</span><small class="pref-description">${e(reason || "当前不支持休眠")}</small></span></div>`);
     }
   }
   return `<fieldset id="plugin-hibernation-options">
@@ -55,9 +107,12 @@ function settingsBody(data, names) {
       <input class="pref-toggle" type="checkbox" role="switch" name="enabled" ${data.enabled ? "checked" : ""}></label>
     <label class="pref-row"><span><span class="pref-title">闲置时间（分钟）</span><span class="pref-description">可填 1–1440 的整数，默认 5 分钟。</span></span>
       <input type="number" min="1" max="1440" step="1" name="idleMinutes" required value="${e(data.idleMinutes)}"></label>
-    ${choices.length ? `<h3 class="pref-title">保持常驻</h3><p class="pref-description">勾选后，即使开启自动休眠，这些插件也会保持运行。</p>
+    ${choices.length ? `<div class="hibernation-filter"><h3 class="pref-title">可休眠的插件</h3>
+      <input type="search" id="plugin-hibernation-search" placeholder="搜索插件名或 id" aria-label="搜索插件（按名称或 id 过滤）" autocomplete="off"></div>
+      <p class="pref-description">每个可休眠插件的闲置时间可选：跟随全局、出厂默认（插件自带的默认分钟）或自定义。勾「保持常驻」后，即使开启自动休眠也不会休眠。</p>
       <div class="hibernation-list">${choices.join("")}</div>` : '<p class="pref-description">当前没有可休眠的插件。</p>'}
-    ${unavailable.length ? `<details><summary>暂不参与休眠（${unavailable.length}）</summary><div class="hibernation-list">${unavailable.join("")}</div></details>` : ""}
+    ${unavailable.length ? `<details class="hibernation-unavailable"><summary>暂不参与休眠（${unavailable.length}）</summary><div class="hibernation-list">${unavailable.join("")}</div></details>` : ""}
+    ${choices.length ? '<p id="plugin-hibernation-nomatch" class="pref-description" hidden>没有匹配的插件。</p>' : ""}
     <p class="pref-description">内存为插件进程的常驻内存（RSS），不含外部程序。点击页面顶部刷新可更新读数。</p>
   </fieldset>`;
 }
@@ -72,10 +127,22 @@ function openSettings(app, button, data) {
     // 未安装、已停用或暂不支持休眠的插件没有可编辑项，原有偏好随版本一起提交。
     const alwaysOn = data.alwaysOn.filter(id => !editable.has(id));
     alwaysOn.push(...form.getAll("alwaysOn").filter(id => editable.has(id)));
+    const idleMinutesByPlugin = {};
+    for (const [id, setting] of Object.entries(data.idleMinutesByPlugin ?? {})) if (!editable.has(id)) idleMinutesByPlugin[id] = setting;
+    for (const id of editable) {
+      const mode = String(form.get(`idleMode:${id}`) || "global");
+      if (mode === "plugin") idleMinutesByPlugin[id] = { mode: "plugin" };
+      else if (mode === "custom") {
+        const minutes = Number(form.get(`idleMinutesFor:${id}`));
+        if (!Number.isInteger(minutes) || minutes < 1 || minutes > 1440)
+          throw Error(`「${id}」的自定义闲置分钟须为 1–1440 之间的整数。`);
+        idleMinutesByPlugin[id] = { mode: "custom", idleMinutes: minutes };
+      }
+    }
     const options = app.content.ownerDocument.getElementById("plugin-hibernation-options");
     options.disabled = true;
     try {
-      const saved = await api(endpoint, { revision: data.revision, enabled: form.has("enabled"), idleMinutes, alwaysOn });
+      const saved = await api(endpoint, { revision: data.revision, enabled: form.has("enabled"), idleMinutes, alwaysOn, idleMinutesByPlugin });
       if (currentButton(app) === button) showSnapshot(app, button, saved);
       else if (currentButton(app)) void bindPluginHibernation(app);
       app.toast("插件休眠设置已保存");
@@ -83,6 +150,8 @@ function openSettings(app, button, data) {
       options.disabled = false;
     }
   });
+  bindIdleModes(app);
+  bindFilter(app);
 }
 
 // 只在进入或刷新插件页时读取。迟到的响应不能覆盖重新进入的页面或已打开的表单。

@@ -6,17 +6,68 @@ import { isDeepStrictEqual } from "node:util";
 import { validPluginId } from "./plugin-state.ts";
 import type { PluginProcess } from "./plugin-process.ts";
 
-export type HibernationSettings = { enabled: boolean; idleMinutes: number; alwaysOn: string[] };
+/** 单个插件的闲置时间档：跟随出厂默认（plugin），或自填分钟（custom）。没登记 = 跟随全局。 */
+export type PluginIdleMode = { mode: "plugin" } | { mode: "custom"; idleMinutes: number };
+export type HibernationSettings = {
+  enabled: boolean;
+  idleMinutes: number;
+  alwaysOn: string[];
+  idleMinutesByPlugin: Record<string, PluginIdleMode>;
+};
+
+/** 插件清单里的 hibernation 声明：true（没有出厂分钟），或 { idleMinutes }。 */
+export type HibernationDeclaration = { idleMinutes?: number };
+
+export function pluginHibernationDeclaration(value: unknown): HibernationDeclaration | undefined {
+  if (value === undefined || value === false) return undefined;
+  if (value === true) return {};
+  if (!value || typeof value !== "object" || Array.isArray(value))
+    throw Error("hibernation 必须是 true 或 { idleMinutes }");
+  if (Object.keys(value).some(key => key !== "idleMinutes"))
+    throw Error("hibernation 只支持 idleMinutes 一项");
+  const idleMinutes = (value as { idleMinutes?: unknown }).idleMinutes;
+  if (idleMinutes !== undefined &&
+      (!Number.isSafeInteger(idleMinutes) || (idleMinutes as number) < 1 || (idleMinutes as number) > 1440))
+    throw Error("hibernation.idleMinutes 须为 1–1440 的整数");
+  return idleMinutes === undefined ? {} : { idleMinutes: idleMinutes as number };
+}
+
+function normalizeIdleMode(value: unknown): PluginIdleMode {
+  if (!value || typeof value !== "object" || Array.isArray(value))
+    throw Error("插件休眠设置无效：单插件闲置时间格式不对");
+  const { mode, idleMinutes } = value as { mode?: unknown; idleMinutes?: unknown };
+  if (mode === "plugin") {
+    if (Object.keys(value).some(key => key !== "mode"))
+      throw Error("插件休眠设置无效：跟随出厂默认时不能填分钟数");
+    return { mode: "plugin" };
+  }
+  if (mode === "custom" && Number.isSafeInteger(idleMinutes) && (idleMinutes as number) >= 1 &&
+      (idleMinutes as number) <= 1440 && Object.keys(value).every(key => key === "mode" || key === "idleMinutes"))
+    return { mode: "custom", idleMinutes: idleMinutes as number };
+  throw Error("插件休眠设置无效，请检查开关、空闲分钟数（1–1440）、常驻插件列表和单插件闲置时间");
+}
 
 export function normalizeHibernation(value: unknown = {}): HibernationSettings {
   if (!value || typeof value !== "object" || Array.isArray(value) ||
-      Object.keys(value).some(key => !["enabled", "idleMinutes", "alwaysOn"].includes(key)))
+      Object.keys(value).some(key => !["enabled", "idleMinutes", "alwaysOn", "idleMinutesByPlugin"].includes(key)))
     throw Error("插件休眠配置无效");
-  const { enabled = false, idleMinutes = 5, alwaysOn = [] } = value as Partial<HibernationSettings>;
+  const { enabled = false, idleMinutes = 5, alwaysOn = [], idleMinutesByPlugin = {} } = value as Partial<HibernationSettings>;
   if (typeof enabled !== "boolean" || !Number.isSafeInteger(idleMinutes) || idleMinutes < 1 || idleMinutes > 1440 ||
-      !Array.isArray(alwaysOn) || !alwaysOn.every(validPluginId) || new Set(alwaysOn).size !== alwaysOn.length)
+      !Array.isArray(alwaysOn) || !alwaysOn.every(validPluginId) || new Set(alwaysOn).size !== alwaysOn.length ||
+      !idleMinutesByPlugin || typeof idleMinutesByPlugin !== "object" || Array.isArray(idleMinutesByPlugin) ||
+      Object.keys(idleMinutesByPlugin).some(key => !validPluginId(key)))
     throw Error("插件休眠设置无效，请检查开关、空闲分钟数（1–1440）和常驻插件列表");
-  return { enabled, idleMinutes, alwaysOn: [...alwaysOn] };
+  const overrides: Record<string, PluginIdleMode> = {};
+  for (const [id, setting] of Object.entries(idleMinutesByPlugin)) overrides[id] = normalizeIdleMode(setting);
+  return { enabled, idleMinutes, alwaysOn: [...alwaysOn], idleMinutesByPlugin: overrides };
+}
+
+/** 该插件实际生效的闲置分钟：自定义 > 出厂默认 > 全局。 */
+export function effectiveIdleMinutes(settings: HibernationSettings, id: string, pluginIdleMinutes?: number): number {
+  const setting = settings.idleMinutesByPlugin[id];
+  if (setting?.mode === "custom") return setting.idleMinutes;
+  if (setting?.mode === "plugin" && pluginIdleMinutes !== undefined) return pluginIdleMinutes;
+  return settings.idleMinutes;
 }
 
 // Forking many workers at once can stall unrelated RPCs on the host event loop.
