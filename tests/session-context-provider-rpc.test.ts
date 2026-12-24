@@ -13,7 +13,7 @@ import { temporaryDirectory } from "./temporary-directory.ts";
 const marker = "PROVIDER_PRIVATE_MATERIAL_472";
 const callTimeoutMs = 2000;
 
-async function fixture(t: TestContext, toolRound: boolean) {
+async function fixture(t: TestContext, toolRound: boolean, probe = callTimeoutMs) {
   const root = await temporaryDirectory("whale-context-provider-rpc-");
   let app: any;
   t.after(async () => { await app?.close(); });
@@ -52,7 +52,7 @@ async function fixture(t: TestContext, toolRound: boolean) {
   }`);
   await writeFile(join(root, "p.md"), "测试人格");
   await writeFile(join(root, "config/config.json"), JSON.stringify({
-    plugin_runtime: { callTimeoutMs }, log: { level: "warn" },
+    plugin_runtime: { callTimeoutMs, callTimeouts: { probe } }, log: { level: "warn" },
     web: { host: "127.0.0.1", port: 0, open_browser_on_start: false },
     providers: [{ id: "fake", base_url: "https://unused.invalid/v1", api_key: "synthetic-key" }],
     models: [{ id: "chat", provider: "fake", model: "mock", type: "chat", enabled: true, context_window: 16000 }],
@@ -110,4 +110,14 @@ test("ignored cancellation settles the provider RPC before its watchdog and a fa
   await app.runtime.action("probe", "stop");
   await web("stopped");
   assert.ok(!requests.at(-1)!.includes(marker));
+});
+
+test("短时限插件的上下文回调会先收到取消，避免 RPC 超时切割", async t => {
+  const { api, web } = await fixture(t, false, 350);
+  const pid = (await api().stats()).pid;
+  await web("stall");
+  await delay(500);
+  const stats = await api().stats();
+  assert.equal(stats.pid, pid);
+  assert.equal(stats.cancelled, 1);
 });

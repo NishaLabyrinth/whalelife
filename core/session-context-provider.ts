@@ -5,7 +5,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { SessionContextInput, SessionContextProvider } from "./plugin-api.ts";
 
-type Entry = { provide: SessionContextProvider; signal: AbortSignal };
+type Entry = { provide: SessionContextProvider; signal: AbortSignal; deadlineMs: number };
 type Contribution = { plugin: string; text: string };
 type Skip = (plugin: string, reason: string) => void;
 const providing = new AsyncLocalStorage<true>();
@@ -53,12 +53,14 @@ export class SessionContextProviders {
 
   get size() { return this.entries.size; }
 
-  register(plugin: string, lifetime: AbortSignal, provide: SessionContextProvider) {
+  register(plugin: string, lifetime: AbortSignal, provide: SessionContextProvider, rpcTimeoutMs?: number) {
     lifetime.throwIfAborted();
     if (typeof provide !== "function") throw Error("请提供上下文回调函数");
     if (this.entries.has(plugin)) throw Error("同一插件只能注册一个上下文提供者");
     const controller = new AbortController();
-    const entry = { provide, signal: controller.signal };
+    // A short per-plugin RPC watchdog needs its own cancellation margin within the batch.
+    const deadlineMs = rpcTimeoutMs === undefined ? this.deadlineMs : Math.min(this.deadlineMs, Math.floor(rpcTimeoutMs / 2));
+    const entry = { provide, signal: controller.signal, deadlineMs };
     this.entries.set(plugin, entry);
     const dispose = () => {
       if (this.entries.get(plugin) !== entry) return;
@@ -78,11 +80,12 @@ export class SessionContextProviders {
       // Parallel lookup, fixed host-owned order, one deadline for the entire batch.
       const entries = [...this.entries].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
       const values = await Promise.all(entries.map(async ([plugin, entry]) => {
-        const signal = AbortSignal.any([input.signal, entry.signal, deadline.signal]);
+        const limit = entry.deadlineMs < this.deadlineMs ? AbortSignal.timeout(entry.deadlineMs) : deadline.signal;
+        const signal = AbortSignal.any([input.signal, entry.signal, deadline.signal, limit]);
         try {
           const text = await readContextProvider(entry.provide, { ...input, signal });
           if (!signal.aborted && text) return { plugin, text };
-          if (deadline.signal.aborted && !entry.signal.aborted) skip(plugin, "超时");
+          if ((deadline.signal.aborted || limit.aborted) && !entry.signal.aborted) skip(plugin, "超时");
         } catch {
           if (!signal.aborted) skip(plugin, "回调异常、类型无效或超过 1024 字符");
         }

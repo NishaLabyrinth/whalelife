@@ -29,6 +29,7 @@ import { CacheDiagnostics } from "./cache-diagnostics.ts";
 import { ConsoleAccess } from "./console-access.ts";
 import { configureNetworkProxy, networkFetch, normalizeProxyURL, proxyAddressError, summary as networkProxySummary, testProxyConnection, validateNetworkProxy } from "./network-proxy.ts";
 import { configureDownloadSources, normalizeDownloadSettings } from "./download-sources.ts";
+import { callTimeoutBounds, defaultCallTimeoutMs, validCallTimeout, validCallTimeoutId } from "./plugin-process.ts";
 import { marketAsset, marketMetadata } from "./market-download.ts";
 
 const marketFiles = new Map([
@@ -64,6 +65,8 @@ export async function startWeb(config: any, services: any, runtime: any) {
   const official = new OfficialPlugins(runtime);
   const cacheDiagnostics = new CacheDiagnostics(services.modelConfig, services.executionArchive?.root);
   const lifetime = new AbortController();
+  // 同一宿主的下一笔超时设置必须等到上一笔完成重载，避免在进程切换时跳过新值。
+  let timeoutWrites = Promise.resolve();
   let lastCommunityReviews: ReviewedCommunityEntry[] | undefined;
   // 本轮输入信箱：本轮还在跑时网页端可以往里塞话，等下一次请求模型前生效。
   // 按「轮」存，不按会话：两个窗口同时跑同一会话时，A 的补充不会落进 B 的回合。
@@ -184,6 +187,7 @@ export async function startWeb(config: any, services: any, runtime: any) {
     "host-updates.js",
     "console-access.js",
     "network-settings.js",
+    "plugin-timeouts.js",
     "personas.js",
     "persona-transfer.js",
     "memory.js",
@@ -409,6 +413,70 @@ export async function startWeb(config: any, services: any, runtime: any) {
           ? { enabled: input?.enabled === true, url, no_proxy: noProxy }
           : undefined;
         return send(200, await testProxyConnection("https://github.com", 15_000, candidate));
+      }
+      if (pathname === "/api/plugin-runtime" && (req.method === "GET" || req.method === "POST")) {
+        const current = services.modelConfig.pluginRuntimeSettings();
+        const view = (value: typeof current) => ({ ...value, defaultCallTimeoutMs, bounds: callTimeoutBounds,
+          activeGlobalMs: runtime.globalCallTimeoutMs ?? current.callTimeoutMs,
+          activeCallTimeouts: runtime?.activeCallTimeouts?.() ?? {} });
+        if (req.method === "GET") return send(200, view(current));
+        if (req.headers["content-type"]?.split(";")[0].trim().toLowerCase() !== "application/json")
+          return send(415, { error: "请使用 JSON 提交插件运行设置。" });
+        const input = await body(req, 8192);
+        if (!input || typeof input !== "object" || Array.isArray(input))
+          return send(400, { error: "插件运行设置格式无效。" });
+        if (input.revision !== current.revision) return send(409, { error: "插件运行设置已变化，请刷新后重新编辑。" });
+        if (input.reload !== undefined && typeof input.reload !== "boolean")
+          return send(400, { error: "reload 只能是布尔值。" });
+        const patch: { callTimeoutMs?: number; overrides?: Record<string, number | null> } = {};
+        if (input.callTimeoutMs !== undefined) {
+          if (!validCallTimeout(input.callTimeoutMs))
+            return send(400, { error: `调用时长须在 ${callTimeoutBounds.min}–${callTimeoutBounds.max} 毫秒之间。` });
+          patch.callTimeoutMs = input.callTimeoutMs;
+        }
+        if (input.overrides !== undefined) {
+          if (!input.overrides || typeof input.overrides !== "object" || Array.isArray(input.overrides))
+            return send(400, { error: "单个插件的调用时长格式无效。" });
+          const installed = new Set(runtime.list().filter((p: { builtin?: boolean }) => !p.builtin).map((p: { id: string }) => p.id));
+          const overrides: Record<string, number | null> = {};
+          for (const [id, value] of Object.entries(input.overrides)) {
+            if (!validCallTimeoutId(id)) return send(400, { error: "插件 ID 无效：" + id.slice(0, 80) });
+            if (value !== null && !validCallTimeout(value))
+              return send(400, { error: `单个插件的调用时长须在 ${callTimeoutBounds.min}–${callTimeoutBounds.max} 毫秒之间，或留空跟随全局。` });
+            // 已卸载插件遗留的覆盖仍允许删除。
+            if (!installed.has(id) && !(value === null && Object.hasOwn(current.callTimeouts, id)))
+              return send(404, { error: "找不到已安装的扩展插件：" + id.slice(0, 80) });
+            overrides[id] = value as number | null;
+          }
+          if (Object.keys(overrides).length) patch.overrides = overrides;
+        }
+        if (patch.callTimeoutMs === undefined && patch.overrides === undefined)
+          return send(400, { error: "没有要保存的插件运行设置。" });
+        const write = timeoutWrites.then(async () => {
+          const saved = await services.modelConfig.setPluginRuntimeSettings(current.revision, patch);
+          // 单插件覆盖马上交给运行时（对该插件 reload 后生效）；全局值要重启宿主才生效，这里不动。
+          if (patch.overrides !== undefined) runtime?.setPluginCallTimeouts?.(saved.callTimeouts);
+          let reloaded: { id: string; ok: boolean; status?: string; error?: string }[] | undefined;
+          if (input.reload === true && patch.overrides !== undefined && typeof runtime?.action === "function") {
+            const statuses = new Map(runtime.list().map((p: { id: string; status?: string }) => [p.id, p.status]));
+            reloaded = [];
+            for (const id of Object.keys(patch.overrides)) {
+              if (statuses.get(id) !== "active") continue;
+              try {
+                const record = await runtime.action(id, "reload", { onlyIfActive: true });
+                if (!record) continue;
+                const ok = record?.status === "active";
+                reloaded.push({ id, ok, status: record?.status, ...(ok ? {} : { error: String(record?.error ?? "插件未在运行") }) });
+              } catch (error) {
+                reloaded.push({ id, ok: false, error: String((error as Error)?.message ?? error).slice(0, 300) });
+              }
+            }
+            if (!reloaded.length) reloaded = undefined;
+          }
+          return { ...view(saved), ...(reloaded ? { reloaded } : {}) };
+        });
+        timeoutWrites = write.then(() => {}, () => {});
+        return send(200, await write);
       }
       const icon = /^\/api\/market-icons\/([a-f0-9]{64})\.png$/.exec(pathname);
       if (icon && req.method === "GET") {

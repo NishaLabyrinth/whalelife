@@ -134,7 +134,7 @@ export class OptionalServices {
         await new Promise<void>(resolve => setImmediate(resolve));
         if (disposed || binding !== current) return;
         try {
-          await bounded(Promise.resolve().then(() => listener(current?.public)), this.timeout,
+          await bounded(Promise.resolve().then(() => listener(current?.public)), record.callTimeoutMs ?? this.timeout,
             current?.controller.signal ?? record.controller.signal, this.cleanupTimeout);
         } catch (error) {
           // Cancellation is an expected business failure; an uncooperative callback is not.

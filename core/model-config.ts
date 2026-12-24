@@ -14,6 +14,7 @@ import type { Logger } from "./logger.ts";
 import { proxyURL, timeoutSeconds, withModelResponse } from "./model-http.ts";
 import { normalizeProxyURL, proxyAddressError, redactProxyURL } from "./network-proxy.ts";
 import { defaultDownloadMode, normalizeDownloadSettings, type DownloadSettings } from "./download-sources.ts";
+import { defaultCallTimeoutMs, validCallTimeout, validCallTimeoutId } from "./plugin-process.ts";
 import type { ModelConnection } from "./model-connection.ts";
 import type { ModelPreset } from "./plugin-api.ts";
 import { modelContextMetadata } from "./model-context.ts";
@@ -767,6 +768,63 @@ export class ModelConfig {
       await this.persist(disk, revision, "网络设置已保存");
       this.config.network = disk.network;
       return this.networkSettings();
+    });
+    this.queue = task.catch(() => {});
+    return task;
+  }
+  /** 插件调用时长：全局 callTimeoutMs（重启宿主后生效）与单插件覆盖 callTimeouts（reload 该插件后生效）。 */
+  pluginRuntimeSettings() {
+    let raw: string;
+    try {
+      raw = readFileSync(this.file, "utf8");
+    } catch {
+      throw new ModelConfigError("无法读取插件运行设置，请检查配置文件和权限。", 500);
+    }
+    return this.runtimeSettingsFrom(parseConfig(raw), hash(raw));
+  }
+  private runtimeSettingsFrom(disk: any, revision: string) {
+    const runtime = disk.plugin_runtime && typeof disk.plugin_runtime === "object" && !Array.isArray(disk.plugin_runtime)
+      ? disk.plugin_runtime : {};
+    const callTimeouts: Record<string, number> = {};
+    if (runtime.callTimeouts && typeof runtime.callTimeouts === "object" && !Array.isArray(runtime.callTimeouts))
+      for (const [id, value] of Object.entries(runtime.callTimeouts))
+        if (validCallTimeoutId(id) && validCallTimeout(value)) callTimeouts[id] = value;
+    return {
+      revision,
+      callTimeoutMs: validCallTimeout(runtime.callTimeoutMs) ? runtime.callTimeoutMs : defaultCallTimeoutMs,
+      callTimeouts,
+    };
+  }
+  setPluginRuntimeSettings(revision: string, input: { callTimeoutMs?: number; overrides?: Record<string, number | null> }) {
+    const task = this.queue.then(async () => {
+      const raw = await readFile(this.file, "utf8");
+      if (!revision || hash(raw) !== revision)
+        throw new ModelConfigError("插件运行设置已变化，请刷新后重新编辑", 409);
+      const disk = parseConfig(raw);
+      const current = this.runtimeSettingsFrom(disk, revision);
+      const callTimeoutMs = input.callTimeoutMs === undefined ? current.callTimeoutMs : input.callTimeoutMs;
+      if (!validCallTimeout(callTimeoutMs)) throw new ModelConfigError("调用时长无效");
+      const callTimeouts = { ...current.callTimeouts };
+      for (const [id, value] of Object.entries(input.overrides ?? {})) {
+        if (value === null) { delete callTimeouts[id]; continue; }
+        if (!validCallTimeoutId(id) || !validCallTimeout(value)) throw new ModelConfigError("单个插件的调用时长无效：" + id);
+        callTimeouts[id] = value;
+      }
+      const stored: Record<string, unknown> = {
+        ...(disk.plugin_runtime && typeof disk.plugin_runtime === "object" && !Array.isArray(disk.plugin_runtime) ? disk.plugin_runtime : {}),
+        callTimeoutMs,
+      };
+      if (Object.keys(callTimeouts).length) stored.callTimeouts = callTimeouts; else delete stored.callTimeouts;
+      // 全是默认值且没有别的插件运行字段时，不把这段写进配置。
+      if (callTimeoutMs === defaultCallTimeoutMs && !stored.callTimeouts && Object.keys(stored).length === 1) delete disk.plugin_runtime;
+      else disk.plugin_runtime = stored;
+      await this.persist(disk, revision, "插件调用时长设置已保存");
+      this.config.plugin_runtime = disk.plugin_runtime;
+      return this.runtimeSettingsFrom(disk, this.revision);
+    }).catch((error) => {
+      if (error instanceof ModelConfigError) throw error;
+      this.logger.error("插件运行设置保存失败", { error });
+      throw new ModelConfigError("插件运行设置保存失败，请检查磁盘和配置文件权限。", 500);
     });
     this.queue = task.catch(() => {});
     return task;
