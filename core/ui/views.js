@@ -274,6 +274,7 @@ export function renderPlugins(app) {
   </header>
   <section id="marketplace-panel" class="panel" aria-label="AI 商店权限" hidden></section>
   <section id="installed-plugins" aria-label="已安装插件">
+    <div data-package-progress hidden></div>
     ${checkPluginsStatus(app.state)}
     <div data-official-read-status role="status"></div>
     <div class="plugin-grid">${cards.map(p => pluginCard(app.state.status, p, app.state)).join("")}</div>${plugins.length ? "" : '<div class="panel empty">尚未安装扩展插件</div>'}
