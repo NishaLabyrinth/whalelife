@@ -843,6 +843,71 @@ test("offline receipts retain host bounds and legacy receipts need verified comp
   assert.equal((await f.get("bilibili")).steps[0].action, "reuse");
 });
 
+test("package reads wait through activation and rollback while progress remains live", async t => {
+  const f = await fixture(t, true);
+  const {runtime} = f;
+  const load = runtime.loadPath.bind(runtime), stop = runtime.stop.bind(runtime);
+  let list: ReturnType<typeof f.manager.list> | undefined;
+  const observations: string[] = [];
+  const observe = () => {
+    const active = runtime.packageProgress.snapshot().active!;
+    assert.equal(active.id, "surf/bilibili");
+    assert.equal(active.action, "install");
+    assert.equal(active.bytesPerSecond, 0);
+    observations.push(active.phase);
+  };
+  t.mock.method(runtime, "loadPath", async (id: string) => {
+    if (id === "surf/bilibili") {
+      assert.equal(runtime.records.get("surf").status, "active");
+      observe();
+      list = f.manager.list().then(result => { observations.push("read"); return result; });
+      await new Promise(resolve => setImmediate(resolve));
+    }
+    return load(id);
+  });
+  t.mock.method(runtime, "stop", async (id: string) => {
+    if (id === "surf") observe();
+    return stop(id);
+  });
+  await assert.rejects(f.apply("bilibili"), /test initialization failure/);
+  assert.ok(list);
+  assert.deepEqual((await list).recognizedRuntimeIds, []);
+  assert.deepEqual(observations, ["applying", "rollback", "read"]);
+  assert.deepEqual(runtime.packageProgress.snapshot(), {active:null});
+});
+
+test("uninstall closes admission and drains active views before stopping a plugin", async t => {
+  const f = await fixture(t);
+  await f.apply("surf");
+  const plan = await f.get("surf");
+  const {runtime} = f;
+  const enter = runtime.beginPackageCommit.bind(runtime);
+  let started!: () => void, release!: () => void;
+  const ready = new Promise<void>(resolve => { started = resolve; });
+  const held = new Promise<void>(resolve => { release = resolve; });
+  t.mock.method(runtime, "beginPackageCommit", () => {
+    const finish = enter();
+    started();
+    return finish;
+  });
+  const early = runtime.managePackages(async () => {
+    await held;
+    return runtime.records.get("surf")?.status;
+  }, "read");
+  const uninstall = f.manager.apply(plan);
+  try {
+    await Promise.race([ready, uninstall]);
+    assert.ok(runtime.pendingPackageCommit);
+    assert.equal(runtime.packageProgress.snapshot().active?.action, "uninstall");
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(runtime.records.get("surf").status, "active");
+  } finally { release(); }
+  assert.equal(await early, "active");
+  await uninstall;
+  assert.deepEqual(runtime.packageProgress.snapshot(), {active:null});
+  assert.equal((await f.get("surf")).installed, false);
+});
+
 test("failed activation removes fresh packages and restores an existing disabled or active dependency", async t => {
   const f = await fixture(t, true);
   await assert.rejects(f.apply("bilibili"), (err: any) => /启用插件失败/.test(err.message) && err.rolledBack.length === 2);
@@ -922,6 +987,44 @@ test("official and community plugin operations require a logged-in same-origin c
     body: JSON.stringify({ id: "sample", action: "install", planKey: "a".repeat(64), assetUrl: "https://example.invalid/sample.gz" }),
   });
   assert.equal(suppliedAsset.status, 400);
+});
+
+test("console preset reads wait for a package commit but progress never waits for it", async t => {
+  const { runtime } = await fixture(t);
+  const web = await startWeb({web:{port:0}}, {channels:{}, logger:{info() {}, error() {}}}, runtime);
+  t.after(() => web.close());
+  const base = "http://127.0.0.1:" + (web.server.address() as {port:number}).port;
+  const login = await fetch(base + "/api/login", {method:"POST", body:"{}"});
+  const cookie = login.headers.get("set-cookie")!.split(";")[0];
+  await login.json();
+  const get = async (path: string) => {
+    const response = await fetch(base + path, {headers:{cookie}, signal:AbortSignal.timeout(5000)});
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+  let admitted!: () => void;
+  const waiting = new Promise<void>(resolve => { admitted = resolve; });
+  const manage = runtime.managePackages.bind(runtime);
+  t.mock.method(runtime, "managePackages", (...args: Parameters<Runtime["managePackages"]>) => {
+    const pending = manage(...args);
+    if (args[1] === "read") admitted();
+    return pending;
+  });
+  const presets = t.mock.method(runtime, "listModelPresets");
+  runtime.packageProgress.begin({id:"example", name:"example", action:"install"});
+  runtime.packageProgress.stage("rollback");
+  const finish = runtime.beginPackageCommit();
+  const response = get("/api/model-config/presets");
+  try {
+    await Promise.race([waiting, response]);
+    assert.equal((await get("/api/plugin-packages/progress")).active.phase, "rollback");
+    assert.equal(presets.mock.callCount(), 0);
+  } finally {
+    finish();
+    runtime.packageProgress.clear();
+  }
+  assert.deepEqual(await response, {presets:[]});
+  assert.equal(presets.mock.callCount(), 1);
 });
 
 test("graceful shutdown finishes an accepted package transaction before closing plugin services", async t => {

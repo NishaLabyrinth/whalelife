@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { readFile, readdir } from "node:fs/promises";
+import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
 import { crc32, deflateRawSync, gzipSync } from "node:zlib";
 import { ensureComposedOfficialPackage } from "../core/official-package-composition.ts";
+import { configureDownloadSources } from "../core/download-sources.ts";
+import type { PackageDownloadProgress } from "../core/official-package-download.ts";
 import { temporaryDirectory } from "./temporary-directory.ts";
 
 const repository = "https://github.com/example/plugin";
@@ -72,6 +74,47 @@ test("two pinned downloads reproduce the original release byte for byte and work
   assert.deepEqual(await readFile(join(root, ".artifacts/official-packages", spec.sha256 + ".wlpkg.gz")), final.data);
   await ensureComposedOfficialPackage(root, spec);
   assert.equal(network.mock.callCount(), 2);
+});
+
+test("composition counts each input once and resets only the failed source, including with cached inputs", async t => {
+  configureDownloadSources({ download_mode: "custom", mirror_url: "https://mirror.example.com" });
+  t.after(() => configureDownloadSources({ download_mode: "github" }));
+  const vendor = zip(zipEntries), spec = recipe(vendor);
+  const requests: string[] = [];
+  t.mock.method(globalThis, "fetch", async (url: URL) => {
+    if (url.pathname.endsWith("part.gz")) {
+      requests.push("part");
+      return new Response(new Uint8Array(part.data));
+    }
+    const mirror = url.hostname === "mirror.example.com";
+    requests.push(mirror ? "partial" : "vendor");
+    return new Response(new Uint8Array(mirror ? vendor.subarray(0, 17) : vendor));
+  });
+  for (const cached of ["neither", "part", "vendor", "both", "final"]) {
+    const root = await temporaryDirectory("whale-compose-progress-"), cache = join(root, ".artifacts/official-packages");
+    await mkdir(cache, { recursive: true });
+    const seed = (data: Buffer) => writeFile(join(cache, digest(data) + ".wlpkg.gz"), data);
+    if (cached === "final") await seed(final.data);
+    if (cached === "both" || cached === "part") await seed(part.data);
+    if (cached === "both" || cached === "vendor") await seed(vendor);
+    const events: Parameters<PackageDownloadProgress>[0][] = [];
+    await ensureComposedOfficialPackage(root, spec, undefined, event => events.push(event));
+    if (cached === "final") {
+      assert.deepEqual(events, [{ stage: "cached", receivedBytes: 0, totalBytes: 0 }]);
+      assert.deepEqual(requests, []);
+      continue;
+    }
+    const first = cached === "part" || cached === "both" ? 0 : part.data.length;
+    const second = cached === "vendor" || cached === "both" ? 0 : vendor.length;
+    const totalBytes = first + second;
+    assert.deepEqual(requests.splice(0), [...(first ? ["part"] : []), ...(second ? ["partial", "vendor"] : [])]);
+    assert.deepEqual(events.filter(event => event.stage === "downloading").map(event => event.receivedBytes),
+      [...(first ? [0, first] : []), ...(second ? [first, first + 17, first, totalBytes] : [])]);
+    assert.deepEqual(events.slice(-2), [
+      { stage: "assembling", receivedBytes: totalBytes, totalBytes },
+      { stage: "verifying", receivedBytes: totalBytes, totalBytes },
+    ]);
+  }
 });
 
 test("composition rejects conflicting members, altered files, invalid partial metadata and final digest", async t => {

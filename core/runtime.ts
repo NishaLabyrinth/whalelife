@@ -12,6 +12,7 @@ import { parse } from "yaml";
 import { atomic } from "./memory.ts";
 import type { Logger } from "./logger.ts";
 import { PluginState, validPluginId } from "./plugin-state.ts";
+import { PackageProgress } from "./package-progress.ts";
 import { PluginEvents } from "./plugin-events.ts";
 import { PluginProcess, pluginRuntimeOptions, type PluginRuntimeOptions } from "./plugin-process.ts";
 import { PluginHibernation, PluginWakeQueue, normalizeHibernation, type HibernationSettings } from "./plugin-hibernation.ts";
@@ -38,6 +39,9 @@ export class Runtime {
   private managementLifetime = new AbortController();
   get packageSignal() { return this.managementLifetime.signal; }
   private packageCommit?: Promise<void>;
+  readonly packageProgress = new PackageProgress();
+  private packageReaders = new Set<Promise<unknown>>();
+  private changingPlugins?: Promise<void>;
   get pendingPackageCommit() { return this.packageCommit; }
   private processOptions: ReturnType<typeof pluginRuntimeOptions>;
   private hibernation: HibernationSettings;
@@ -172,8 +176,24 @@ export class Runtime {
       await this.resumeBlocked();
     });
   }
-  private serial<T>(task: () => Promise<T>): Promise<T> {
-    const result = this.actions.then(task);
+  private serial<T>(task: () => Promise<T>, preparing = false): Promise<T> {
+    const result = this.actions.then(async () => {
+      // Package acquisition is still exclusive with all other writes. Only its
+      // file/record switch needs to exclude readers. Other mutations do so immediately.
+      if (preparing) {
+        try { return await task(); }
+        finally { this.packageProgress.clear(); }
+      }
+      let release!: () => void;
+      this.changingPlugins = new Promise<void>(resolve => { release = resolve; });
+      try {
+        await this.drainPackageReaders();
+        return await task();
+      } finally {
+        this.changingPlugins = undefined;
+        release();
+      }
+    });
     this.actions = result.catch(() => {});
     return result;
   }
@@ -217,16 +237,29 @@ export class Runtime {
       typeof name !== "string" || !name.trim() || name.length > 200 || manifest.depends?.includes(name))))
       throw Error("optionalDepends 必须是非空服务名称数组，不能重复声明必需依赖");
   }
-  async managePackages<T>(task: () => Promise<T>) {
+  async managePackages<T>(task: () => Promise<T>, mode: "read" | "prepare" | "write" = "write"): Promise<T> {
     this.packageSignal.throwIfAborted();
+    if (mode === "read") {
+      while (this.packageCommit || this.changingPlugins) await (this.packageCommit ?? this.changingPlugins);
+      this.packageSignal.throwIfAborted();
+      if (this.closing) throw Error("核心正在关闭");
+      const result = Promise.resolve().then(task);
+      this.packageReaders.add(result);
+      try { return await result; }
+      finally { this.packageReaders.delete(result); }
+    }
     return this.serial(async () => {
       if (this.closing) throw Error("核心正在关闭");
       return task();
-    });
+    }, mode === "prepare");
+  }
+  async drainPackageReaders() {
+    await Promise.allSettled(this.packageReaders);
   }
   async finishManagement() {
     this.managementLifetime.abort(Error("核心正在关闭"));
     await this.actions;
+    await this.drainPackageReaders();
   }
   // managePackages serializes callers. Protect the entire multi-plugin commit, including its rollback.
   beginPackageCommit() {

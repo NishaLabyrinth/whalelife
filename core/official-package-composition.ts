@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { createGunzip, createGzip, createInflateRaw } from "node:zlib";
-import { ensureCachedPackage, ensureOfficialPackage, type OfficialAsset } from "./official-package-download.ts";
+import { ensureCachedPackage, ensureOfficialPackage, type OfficialAsset, type PackageDownloadProgress } from "./official-package-download.ts";
 import { inventoryOf } from "./official-package-files.ts";
 
 interface Composition {
@@ -104,7 +104,8 @@ function byteReader(stream: Readable) {
   };
 }
 
-export async function ensureComposedOfficialPackage(root: string, spec: Composition, shutdown?: AbortSignal): Promise<void> {
+export async function ensureComposedOfficialPackage(root: string, spec: Composition, shutdown?: AbortSignal,
+  progress?: PackageDownloadProgress): Promise<void> {
   shutdown?.throwIfAborted();
   if (new Set([spec.sha256, spec.packagePart.sha256, spec.zipPart.sha256]).size !== 3)
     throw Error("组装发行包的来源摘要不能重复。");
@@ -116,10 +117,22 @@ export async function ensureComposedOfficialPackage(root: string, spec: Composit
       files.filter(f => members.has(f.path)).length !== members.size) throw Error("上游 ZIP 成员映射与发行清单不一致。");
   const header = (list: typeof files) => Buffer.from(JSON.stringify({ format: 1, files: list }) + "\n");
   const partialHeader = header(files.filter(f => !members.has(f.path)));
-  return ensureCachedPackage(root, spec, async (write, cache) => {
-    await ensureOfficialPackage(root, spec.packagePart, shutdown);
-    await ensureOfficialPackage(root, spec.zipPart, shutdown);
+  return ensureCachedPackage(root, spec, { async compose(write, cache, report) {
+    let receivedBytes = 0, totalBytes = spec.packagePart.sizeBytes + spec.zipPart.sizeBytes;
+    for (const part of [spec.packagePart, spec.zipPart]) {
+      // Replacing a failed source only resets the active component's contribution.
+      const completed = receivedBytes;
+      await ensureOfficialPackage(root, part, shutdown, event => {
+        if (event.stage === "cached") {
+          totalBytes -= part.sizeBytes;
+          return;
+        }
+        receivedBytes = completed + event.receivedBytes;
+        report({ stage: event.stage, receivedBytes, totalBytes });
+      });
+    }
     shutdown?.throwIfAborted();
+    report({ stage: "assembling", receivedBytes, totalBytes });
     const pathOf = (asset: OfficialAsset) => join(cache, asset.sha256 + ".wlpkg.gz");
     const zip = await open(pathOf(spec.zipPart), "r");
     try {
@@ -160,5 +173,6 @@ export async function ensureComposedOfficialPackage(root: string, spec: Composit
     } finally {
       await zip.close();
     }
-  });
+    report({ stage: "verifying", receivedBytes, totalBytes });
+  } }, undefined, progress);
 }

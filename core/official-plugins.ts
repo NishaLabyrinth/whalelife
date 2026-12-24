@@ -593,7 +593,12 @@ export class PluginPackages {
     // are checked against their receipts, catalog declarations and live service dependencies.
     const fullId = (e: Entry) => e.parentId ? e.parentId + "/" + e.id : e.id;
     const entries = target ? this.entries.filter(e => e === target || fullId(target).startsWith(fullId(e) + "/")) : this.entries;
-    const items = await Promise.all(entries.map(entry => this.inspect(entry, updating, removing)));
+    // A failed inspection must not release the read lock while sibling reads are still in flight.
+    const inspected = await Promise.allSettled(entries.map(entry => this.inspect(entry, updating, removing)));
+    const items = inspected.map(result => {
+      if (result.status === "rejected") throw result.reason;
+      return result.value;
+    });
     if (target) {
       const selected = items.find(item => item.entry.id === target.id)!;
       await this.prepareRemoval(selected);
@@ -619,19 +624,26 @@ export class PluginPackages {
     }
   }
 
+  // Inspection keeps receipt, dependency and removal scratch state. Do not share it
+  // with the pending apply or a parallel reader, even on the same store instance.
+  private read<T>(query: (view: PluginPackages) => Promise<T>) {
+    return this.runtime.managePackages(() => query(new PluginPackages(this.runtime, this.entries,
+      this.installedBuilds, this.cards, this.community, this.reviewedChildren)), "read");
+  }
+
   async uninstallPlan(id: string) {
-    return this.runtime.managePackages(async () => {
-      const items = await this.snapshot(false, id), item = items.get(id);
+    return this.read(async view => {
+      const items = await view.snapshot(false, id), item = items.get(id);
       if (!item?.installed) throw Object.assign(Error("未找到已安装的插件，请刷新插件管理。"), {status:409});
-      return this.plan(item, items, undefined, true);
+      return view.plan(item, items, undefined, true);
     });
   }
 
   async updatePlan(id: string, version: string) {
-    return this.runtime.managePackages(async () => {
-      const items = await this.snapshot(true), item = items.get(id);
+    return this.read(async view => {
+      const items = await view.snapshot(true), item = items.get(id);
       if (!item) throw Object.assign(Error("未找到可更新的插件。"), {status:409});
-      const plan = this.plan(item, items, version);
+      const plan = view.plan(item, items, version);
       if (plan.action === "update") {
         try { await checkPackageUpdate(this.runtime.root, inventorySpec(item, item.existing!), spec(item, releaseFor(item, version)), "preview"); }
         catch (error) { return {...plan, action:null, planKey:"", steps:[], reason:errorText(error)}; }
@@ -641,8 +653,8 @@ export class PluginPackages {
   }
 
   async compatibleUpdateVersions(ids: ReadonlySet<string>) {
-    return this.runtime.managePackages(async () => {
-      const items = await this.snapshot(true);
+    return this.read(async view => {
+      const items = await view.snapshot(true);
       const versions = new Map<string, string>();
       for (const id of ids) {
         const current = items.get(id);
@@ -658,7 +670,7 @@ export class PluginPackages {
           checked.add(target.version);
           replacement.eligible = [target];
           replacement.target = target;
-          if (!this.reverseConstraint(current, target, items) && this.plan(replacement, preview).action === "install") {
+          if (!view.reverseConstraint(current, target, items) && view.plan(replacement, preview).action === "install") {
             versions.set(id, target.version);
             break;
           }
@@ -669,9 +681,9 @@ export class PluginPackages {
   }
 
   async list() {
-    return this.runtime.managePackages(async () => {
-      const items = await this.snapshot();
-      const plugins = [...items.values()].map(item => this.plan(item, items));
+    return this.read(async view => {
+      const items = await view.snapshot();
+      const plugins = [...items.values()].map(item => view.plan(item, items));
       const recognized = new Set(plugins.filter(p => p.installed && p.recognized).map(p => p.runtimeId));
       // Manually distributed builds can prove authorship without supplying a package management plan.
       for (const build of this.installedBuilds) {
@@ -693,6 +705,10 @@ export class PluginPackages {
       signal.throwIfAborted();
       guard?.();
       const updating = input?.action === "update";
+      const progress = this.runtime.packageProgress;
+      const entry = this.entries.find(e => e.id === input?.id);
+      if (entry && (input.action === "install" || input.action === "update" || input.action === "uninstall"))
+        progress.begin({ id: entry.parentId ? entry.parentId + "/" + entry.id : entry.id, name: entry.name, action: input.action });
       if (updating && typeof input?.version !== "string") throw Object.assign(Error("请确认目标版本。"), {status:409});
       const runtime = this.runtime, items = await this.snapshot(updating, input?.action === "uninstall" && typeof input.id === "string" ? input.id : undefined);
       const item = typeof input?.id === "string" && items.get(input.id);
@@ -720,6 +736,17 @@ export class PluginPackages {
       };
       try {
         // Acquire all missing packages before enabling dependencies or touching the plugin directories.
+        const transfers = new Map<string, ReturnType<typeof progress.transfer>>();
+        for (const step of plan.steps) {
+          if (step.action !== "install" && step.action !== "update") continue;
+          const target = releaseFor(items.get(step.id)!, step.version);
+          const parts = target.composition;
+          if (parts || target.assetUrl) transfers.set(step.id, progress.transfer(
+            parts ? parts.packagePart.sizeBytes + parts.zipPart.sizeBytes : target.sizeBytes ?? 0));
+        }
+        const old = updating ? item.existing : undefined;
+        const oldTransfer = old && (item.entry.community || item.modifiedJson?.length) &&
+          !old.recognitionOnly && old.assetUrl && old.sizeBytes ? progress.transfer(old.sizeBytes) : undefined;
         for (const step of plan.steps) {
           if (step.action !== "install" && step.action !== "update") continue;
           const p = items.get(step.id)!;
@@ -737,21 +764,22 @@ export class PluginPackages {
             }
             if (createHash("sha256").update(inventory).digest("hex") !== target.inventorySha256) throw Error("发行文件清单校验失败。");
             const { ensureComposedOfficialPackage } = await import("./official-package-composition.ts");
-            await ensureComposedOfficialPackage(runtime.root, { ...target.composition, inventory, sha256: target.sha256, sizeBytes: target.sizeBytes }, signal);
+            await ensureComposedOfficialPackage(runtime.root, { ...target.composition, inventory, sha256: target.sha256, sizeBytes: target.sizeBytes }, signal, transfers.get(step.id));
           } else if (target.assetUrl) {
             stage = step.name + " · 下载并校验发行包";
             if (!target.sizeBytes) throw Error("发行清单缺少安装包大小。");
             await ensureOfficialPackage(runtime.root, { repository: p.entry.repository, assetUrl: target.assetUrl,
-              sha256: target.sha256, sizeBytes: target.sizeBytes }, signal);
+              sha256: target.sha256, sizeBytes: target.sizeBytes }, signal, transfers.get(step.id));
           }
+          progress.stage("verifying");
           if (p.entry.community) await this.community!.verify(runtime.root, p.entry, target);
         }
         if (updating) {
           stage = item.entry.name + " · 核对原版本";
           const old = item.existing!;
-          if ((item.entry.community || item.modifiedJson?.length) && !old.recognitionOnly && old.assetUrl && old.sizeBytes) {
+          if (oldTransfer && old.assetUrl && old.sizeBytes) {
             await ensureOfficialPackage(runtime.root, {repository:item.entry.repository, assetUrl:old.assetUrl,
-              sha256:old.sha256, sizeBytes:old.sizeBytes}, signal);
+              sha256:old.sha256, sizeBytes:old.sizeBytes}, signal, oldTransfer);
             if (item.entry.community) await this.community!.verify(runtime.root,item.entry,old);
           }
           const before = await inspectOfficialFiles(runtime.root, inventorySpec(item, old));
@@ -769,9 +797,12 @@ export class PluginPackages {
           if (part.entry.community) await this.community!.verify(runtime.root, part.entry, release);
         }
         signal.throwIfAborted();
-        // The requester or its grant may have gone away while the packages were downloading.
-        guard?.();
         finishCommit = runtime.beginPackageCommit();
+        await runtime.drainPackageReaders();
+        // Recheck authorization after all downloads and outstanding list reads.
+        signal.throwIfAborted();
+        guard?.();
+        progress.stage("applying");
         if (transactionId) {
           const changes = plan.steps.flatMap(step => {
             if (step.action !== "install" && step.action !== "enable") return [];
@@ -939,6 +970,7 @@ export class PluginPackages {
         }
         return { ok: true, message: item.entry.name + (plan.action === "install" ? "已安装并启用。" : "已卸载，配置和数据已保留。") };
       } catch (error) {
+        if (undo.length) progress.stage("rollback");
         const rolledBack: string[] = [], failed: string[] = [];
         for (const change of undo.reverse()) {
           try { await change.run(); rolledBack.push(change.label); }
@@ -950,7 +982,7 @@ export class PluginPackages {
       } finally {
         finishCommit?.();
       }
-    });
+    }, "prepare");
   }
 }
 
