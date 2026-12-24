@@ -580,6 +580,76 @@ const text = await ctx.sessions.enqueueTransient({
 });
 ```
 
+### 长耗时任务与异步执行
+
+**推荐做法，可按需采用。** 生图、视频生成或转码可能超过一次工具调用的等待时间。可以把「提交」和「取结果」拆成两个短调用，让用户在等待期间继续聊天。耗时短、能直接返回结果的工具可以保持原样，已有插件无需迁移。
+
+例如，用户说「帮我做个视频」，提交工具返回任务号，鱼可以先告诉用户「排上了」。用户稍后问「做好了吗」，再凭任务号查询。编排多个工具时，收到 `queued` 就先保存进度并结束本次调用。等产物就绪后，只继续依赖它的后续步骤。把轮询放进原工具里一直 `await` 仍会占用本轮，也仍受[调用超时](#通用资源与执行边界)限制。
+
+#### 最小示例
+
+以下 `index.ts` 可在[独立测试插件](#安装归属与停用)里试用。用定时器模拟两秒的工作，不联网、不调用模型。每个会话只保留最近一个任务，进行中再次提交会返回原编号。记录只存在内存里，完成一分钟后清除，停用或重载也会清除。
+
+```ts
+import { randomUUID } from "node:crypto";
+import type { Context } from "whalelife";
+
+export function apply(ctx: Context) {
+  type Job = { taskId: string; done: boolean; timer: ReturnType<typeof setTimeout> };
+  const jobs = new Map<string, Job>();
+  const signal = ctx.signal;
+  ctx.effect(() => () => {
+    for (const job of jobs.values()) clearTimeout(job.timer);
+    jobs.clear();
+  });
+
+  ctx.tools.register({
+    name: "demo_submit", description: "提交模拟任务，返回编号后结束本轮等待",
+    danger: "safe", schema: { type: "object", properties: {}, additionalProperties: false },
+    run(_, session) {
+      const owner = session.id;
+      if (!owner) return { error: "缺少会话" };
+      if (signal.aborted || session.signal?.aborted) return { status: "cancelled" };
+      const current = jobs.get(owner);
+      if (current && !current.done) return { status: "queued", taskId: current.taskId };
+
+      if (current) clearTimeout(current.timer);
+      const taskId = randomUUID();
+      const timer = setTimeout(() => {
+        const job = jobs.get(owner);
+        if (signal.aborted || job?.taskId !== taskId) return;
+        job.done = true;
+        job.timer = setTimeout(() => {
+          if (jobs.get(owner) === job) jobs.delete(owner);
+        }, 60_000);
+      }, 2000);
+      jobs.set(owner, { taskId, done: false, timer });
+      return { status: "queued", taskId };
+    },
+  });
+
+  ctx.tools.register<{ taskId: string }>({
+    name: "demo_status", description: "按任务号查询本会话的模拟结果",
+    danger: "safe", schema: { type: "object", properties: { taskId: { type: "string" } },
+      required: ["taskId"], additionalProperties: false },
+    run(args, session) {
+      const job = session.id && jobs.get(session.id);
+      if (!job || job.taskId !== args?.taskId) return { status: "not_found" };
+      return job.done ? { status: "completed", result: "模拟作品已生成" } : { status: "queued" };
+    },
+  });
+}
+```
+
+可以先调用 `demo_submit({})`，把返回的 `taskId` 传给 `demo_status({ taskId })`。同一会话立即查询应为 `queued`，约两秒后为 `completed`。换会话查同一编号应为 `not_found`。示例的 `safe` 仅适用于无外部副作用的模拟，真实生成、计费和发送按各自动作校验权限。
+
+#### 接入真实服务时
+
+- **保存与恢复。** 插件负责保存本地任务号、原会话、外部任务号和进度。工作流运行 ID 与会话 ID 分开保存。可用 [`ctx.memory.readDocument` 和 `saveDocument`](MEMORY.md#不参与召回的会话文档) 按会话存少量状态，按最新 `revision` 写入，冲突时重读合并。重启后凭外部编号（如 ComfyUI 的 `prompt_id`）查原任务。若提交超时、无法确认是否受理，保留「结果未知」，先核对，避免重复生成或扣费。
+- **查询与取消。** 插件按需查询或在后台间隔轮询，给每次请求设置超时，限制总等待时间，捕获业务错误并区分失败与未知。用 `ctx.effect` 清理定时器，用 `ctx.signal` 取消本实例的等待。停止查询不代表外部任务已取消，只有服务确认后才报告取消成功。
+- **完成通知可选。** 有用户授权且确实需要鱼回应时，在原工具返回后用 [`ctx.sessions.enqueueTransient`](#统一会话队列) 向原 `sessionId` 排一轮，必要时指定原人格，用 `beforeRun` 在执行前复核任务是否仍有效。不要在当前工具里等待同一会话的新一轮。临时输入不记作用户发言，模型调用会产生用量，助手回复默认仍可能留存。会话队列不跨重启，不能代替任务记录。
+- **投递单独确认。** 多个渠道可能共用会话。外发前按原渠道、账号、目标和发起人复核授权，通过[渠道插件](CHANNELS.md)提供的能力发送。生成完成和送达分别记录，回执不明时先核对，避免重复发送。临时资料、凭据和原始媒体不写入任务回执。
+
 ### 渠道入站发言人
 
 渠道 handle 提供可选能力标识 `supportsSenderProfile`。值为 `true` 时，`receive`、`openTurn`、`append` 接受 `senderProfile?: { nickname?: string; remark?: string }`，供模型区分同一会话里的不同发言人。账号归属、路由和权限继续使用原有认证与稳定 ID。逐条快照、旧宿主降级及调用示例见[入站发言人](CHANNELS.md#入站发言人)。
