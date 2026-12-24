@@ -5,6 +5,7 @@
 import { readFileSync } from "node:fs";
 import { validPluginId } from "./plugin-state.ts";
 import { parseHostRange } from "./package-host-range.ts";
+import { mutableJsonPaths, runtimePaths } from "./package-mutable-json.ts";
 import { marketMetadata } from "./market-download.ts";
 import { networkFetch, type NetworkFetch } from "./network-proxy.ts";
 import type { ReviewedCommunityEntry, ReviewedCommunityRelease } from "./community-packages.ts";
@@ -69,14 +70,24 @@ function reviewedRelease(value: unknown, id: string, repository: string, require
   const children = value.bundledPluginIds ?? [];
   if (!idList(children) || children.some(child => !child.startsWith(id + "/")))
     return invalid(id, "包内子插件必须使用归属本插件的完整 ID");
+  let mutableJson: string[];
+  try { mutableJson = mutableJsonPaths(value.mutableJson); }
+  catch { return invalid(id, "mutableJson 必须逐一登记可合并的 JSON 配置相对路径"); }
+  let runtime: string[];
+  try { runtime = runtimePaths(value.runtimePaths, mutableJson); }
+  catch { return invalid(id, "runtimePaths 必须逐一登记独立的运行资料相对路径，不能与配置路径冲突"); }
   return { version: value.version, hostRange: value.hostRange, platform: value.platform, arch: value.arch,
     assetUrl: value.assetUrl, sha256: value.sha256, sizeBytes: value.sizeBytes,
     dependencies: Object.fromEntries(required.map(key => [key, deps[key] as string])), bundledPluginIds: children,
+    ...(value.mutableJson !== undefined ? { mutableJson } : {}),
+    ...(value.runtimePaths !== undefined ? { runtimePaths:runtime } : {}),
     ...(parentCompatibility === "minimum" ? { parentCompatibility } : {}) };
 }
 
 function reviewedEntry(entry: Record<string, unknown>, id: string, primaryIds: ReadonlySet<string>, includeManual: boolean) {
   if (Object.hasOwn(entry, "parentCompatibility")) return invalid(id, "parentCompatibility 须登记在已审核发行包中");
+  if (Object.hasOwn(entry, "mutableJson")) return invalid(id, "mutableJson 须登记在已审核发行包中");
+  if (Object.hasOwn(entry, "runtimePaths")) return invalid(id, "runtimePaths 须登记在已审核发行包中");
   if (entry.verifiedReleases === undefined && !includeManual) return;
   const listedReleases = entry.verifiedReleases === undefined ? [] : entry.verifiedReleases;
   if (!validRepository(entry.repository) ||

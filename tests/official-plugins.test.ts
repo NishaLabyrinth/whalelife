@@ -9,7 +9,7 @@ import { temporaryDirectory } from "./temporary-directory.ts";
 import { Runtime } from "../core/runtime.ts";
 import { OfficialPlugins, type PackageRelease } from "../core/official-plugins.ts";
 import { officialUpdateEntries } from "../core/official-update-registry.ts";
-import { recordCommunityInstalls } from "../core/community-install-receipts.ts";
+import { readPackageInstalls, recordCommunityInstalls } from "../core/community-install-receipts.ts";
 import {beginUpdateDependencies, recoverUpdateDependencies} from "../core/package-update-journal.ts";
 import {installOfficialFiles} from "../core/official-package-files.ts";
 import { startWeb } from "../core/web.ts";
@@ -151,6 +151,162 @@ test("a clean old host can update a manually installed official build using only
   assert.equal(f.runtime.records.get("surf")?.manifest.version,"1.1.0");
   assert.equal(await readFile(join(path,"settings.json"),"utf8"),'{"theme":"dark"}');
   assert.equal(requests, 2);
+});
+
+test("官方旧回执按已审清单补认设置，拒绝计划漂移，失败回退并保留停用状态", async t => {
+  const f = await fixture(t), file = "ui/options.json", mutableJson = [file];
+  const pack = async (version: string, data: object, code = "export function apply(){}") =>
+    f.create("demo", null, code, version, {}, {}, [[file, JSON.stringify(data)], ["fixed.json","{}"]]);
+  const old = await pack("1.0.0", {name:"默认", size:1});
+  const manager = new OfficialPlugins(f.runtime, [old.entry]);
+  await manager.apply((await manager.list()).plugins[0]);
+  const prior = (await readPackageInstalls(f.root)).official.get("demo")!;
+  assert.equal(prior.mutableJson, undefined);
+  const dir = join(f.root,"plugins/demo"), path = join(dir,file);
+  const local = '{ "name":"自定义", "size":1 }';
+  await writeFile(path, local);
+  const next = await pack("1.1.0", {name:"新默认", size:2, mode:"new"});
+  const target = {...next.entry.verifiedReleases[0], mutableJson};
+  const historical = {...old.entry.verifiedReleases[0], recognitionOnly:true, sha256:hash(old.inventory), mutableJson};
+  await writeFile(join(f.root,".artifacts/official-packages",historical.sha256 + ".inventory.json"), old.inventory);
+  const updates = (release: PackageRelease, previous: PackageRelease = historical) =>
+    new OfficialPlugins(f.runtime, [{...old.entry, verifiedReleases:[release,previous]}]);
+  const plan = (m: OfficialPlugins) => m.updatePlan("demo","1.1.0");
+  const available = updates(target);
+  assert.equal((await plan(updates({...target, mutableJson:[]}))).action, null);
+  assert.equal((await plan(updates(target, {...historical, mutableJson:[]}))).action, null);
+  const initial = await plan(available);
+  assert.equal(initial.action, "update", initial.reason);
+  await writeFile(path, '{"name":"再次修改","size":1}');
+  await assert.rejects(available.apply(initial), /重新确认|状态已变化/);
+  await writeFile(path, local);
+  await writeFile(join(dir,"fixed.json"), '{"change":true}');
+  assert.equal((await plan(available)).planKey, "");
+  await writeFile(join(dir,"fixed.json"), "{}");
+  await writeFile(join(dir,"index.ts"), "// local code");
+  assert.equal((await plan(available)).planKey, "");
+  await writeFile(join(dir,"index.ts"), old.files[1].bytes);
+  const incompatible = await pack("1.1.0", {name:{nested:"new"}, size:2});
+  const conflicting = updates({...incompatible.entry.verifiedReleases[0], mutableJson});
+  const preview = await plan(conflicting);
+  assert.equal(preview.action, null);
+  assert.match(preview.reason, /冲突.*options\.json/);
+  assert.equal(await readFile(path,"utf8"),local);
+  const broken = await pack("1.1.0", {name:"new",size:2}, 'export function apply(){throw Error("trial failed")}');
+  const trial = updates({...broken.entry.verifiedReleases[0], mutableJson});
+  await assert.rejects(trial.apply(await plan(trial)), /trial failed/);
+  assert.equal(f.runtime.records.get("demo").status,"active");
+  assert.equal(await readFile(path,"utf8"),local);
+  assert.deepEqual((await readPackageInstalls(f.root)).official.get("demo"),prior);
+  await f.runtime.action("demo","stop");
+  await available.apply(await plan(available));
+  assert.deepEqual(JSON.parse(await readFile(path,"utf8")), {name:"自定义",size:2,mode:"new"});
+  assert.equal(f.runtime.records.get("demo").status,"stopped");
+  assert.deepEqual((await readPackageInstalls(f.root)).official.get("demo")?.mutableJson,mutableJson);
+  assert.ok((await available.uninstallPlan("demo")).removalBackup, "modified settings require backed-up removal");
+});
+
+test("官方运行路径补审旧回执，试运行失败还原原件，停用升级保留运行数据并合并设置", async t => {
+  const f = await fixture(t), id = "desktop-test", dir = join(f.root,"plugins",id);
+  const runtimePaths = ["desktop/.user-data","desktop/logs","desktop/window.json"];
+  const file = "desktop/options.json", mutableJson = [file];
+  const pack = (version: string, body = "export function apply(){}") => f.create(id,null,body,version,{},{},[
+    ["desktop/page.html",version], [file,version === "1.0.0" ? '{"color":"blue"}' : '{"color":"red","zoom":2}'],
+  ]);
+  const old = await pack("1.0.0");
+  const legacy = new OfficialPlugins(f.runtime,[old.entry]);
+  await legacy.apply((await legacy.list()).plugins[0]);
+  const initialReceipt = (await readPackageInstalls(f.root)).official.get(id)!;
+  assert.equal(initialReceipt.runtimePaths,undefined);
+  const window = join(dir,"desktop/window.json"), profile = join(dir,"desktop/.user-data/Default/cache");
+  const log = join(dir,"desktop/logs/latest.log"), settings = join(dir,file);
+  await mkdir(join(dir,"desktop/.user-data/Default"),{recursive:true});
+  await mkdir(join(dir,"desktop/logs"));
+  const bytes = Buffer.from([0,255,34,48]);
+  await writeFile(profile,bytes);
+  await writeFile(window,'{ "x":17 }');
+  await writeFile(log,"before");
+  await writeFile(settings,'{"color":"gold"}');
+  const reviewed = {...old.entry.verifiedReleases[0],runtimePaths,mutableJson};
+  const manager = (pkg: typeof old, previous: PackageRelease = reviewed) => new OfficialPlugins(f.runtime,[{
+    ...pkg.entry,verifiedReleases:[{...pkg.entry.verifiedReleases[0],runtimePaths,mutableJson},previous],
+  }]);
+  const broken = await pack("1.1.0",`
+    import {writeFileSync} from "node:fs";
+    export function apply() {
+      writeFileSync(new URL("./desktop/window.json", import.meta.url), "{}");
+      writeFileSync(new URL("./desktop/.user-data/Default/cache", import.meta.url), "trial");
+      throw Error("failed after rewriting profile");
+    }`);
+  const trial = manager(broken);
+  const blocked = await manager(broken,{...reviewed,runtimePaths:[]}).updatePlan(id,"1.1.0");
+  assert.equal(blocked.action,null);
+  const plan = await trial.updatePlan(id,"1.1.0");
+  assert.equal(plan.action,"update",plan.reason);
+  await assert.rejects(trial.apply(plan), /failed after rewriting profile/);
+  assert.equal(f.runtime.records.get(id)?.status,"active");
+  assert.equal(f.runtime.records.get(id)?.manifest.version,"1.0.0");
+  assert.equal(await readFile(window,"utf8"),'{ "x":17 }');
+  assert.deepEqual(await readFile(profile),bytes);
+  assert.equal(await readFile(settings,"utf8"),'{"color":"gold"}');
+  assert.deepEqual((await readPackageInstalls(f.root)).official.get(id),initialReceipt);
+  await f.runtime.action(id,"stop");
+  const current = manager(await pack("1.1.0"));
+  const update = await current.updatePlan(id,"1.1.0");
+  assert.equal(update.action,"update",update.reason);
+  await writeFile(log,"latest");
+  await current.apply(update);
+  assert.equal(f.runtime.records.get(id)?.status,"stopped");
+  assert.equal(f.runtime.pluginState.enabled(id),false);
+  assert.deepEqual(JSON.parse(await readFile(settings,"utf8")),{color:"gold",zoom:2});
+  assert.equal(await readFile(window,"utf8"),'{ "x":17 }');
+  assert.deepEqual(await readFile(profile),bytes);
+  assert.equal(await readFile(log,"utf8"),"latest");
+  assert.equal(await readFile(join(dir,"desktop/page.html"),"utf8"),"1.1.0");
+  assert.deepEqual((await readPackageInstalls(f.root)).official.get(id)?.runtimePaths,runtimePaths);
+  assert.ok((await current.list()).recognizedRuntimeIds.includes(id));
+  const removal = await current.uninstallPlan(id);
+  assert.ok(removal.removalBackup,"edited JSON still needs a program backup");
+  const {backupPath} = await current.apply(removal);
+  assert.ok(backupPath);
+  assert.deepEqual(JSON.parse(await readFile(join(f.root,backupPath,"program",file),"utf8")),{color:"gold",zoom:2});
+  await assert.rejects(readFile(join(f.root,backupPath,"program/desktop/window.json")),{code:"ENOENT"});
+  assert.equal(await readFile(window,"utf8"),'{ "x":17 }');
+  assert.deepEqual(await readFile(profile),bytes);
+  await current.apply((await current.list()).plugins[0]);
+  assert.equal(f.runtime.records.get(id)?.status,"active");
+  assert.equal(await readFile(log,"utf8"),"latest");
+  assert.deepEqual(await readFile(profile),bytes);
+});
+
+test("官方运行路径不能抢占新旧发行包中的程序文件，预览即阻止切换", async t => {
+  const f = await fixture(t), id = "viewer", dir = join(f.root,"plugins",id);
+  const pack = (version: string, path: string) => f.create(id,null,"export function apply(){}",version,{},{},[[path,version]]);
+  const old = await pack("1.0.0","desktop/resources/app.html");
+  const manager = new OfficialPlugins(f.runtime,[old.entry]);
+  await manager.apply((await manager.list()).plugins[0]);
+  const next = await pack("1.1.0","shots/program.html");
+  const preview = (before: string[], after: string[]) => new OfficialPlugins(f.runtime,[{
+    ...next.entry, verifiedReleases:[{...next.entry.verifiedReleases[0],runtimePaths:after},
+      {...old.entry.verifiedReleases[0],runtimePaths:before}],
+  }]).updatePlan(id,"1.1.0");
+  assert.equal((await preview([],[])).action,"update");
+  assert.equal((await preview([],["desktop/resources"])).action,null);
+  assert.equal((await preview([],["desktop/resources/app.html/logs"])).action,null);
+  assert.equal((await preview([],["Desktop/logs"])).action,null);
+  const conflicting = new OfficialPlugins(f.runtime,[{...old.entry,
+    verifiedReleases:[{...old.entry.verifiedReleases[0],runtimePaths:["desktop/resources"]}]}]);
+  const removal = await conflicting.uninstallPlan(id);
+  assert.equal(removal.action,null,"a conflicting review must not omit program files from the removal backup");
+  assert.match(removal.reason,/运行数据路径.*冲突/);
+  await mkdir(join(dir,"shots"));
+  await writeFile(join(dir,"shots/local.png"),"snapshot");
+  const blocked = await preview(["shots"],[]);
+  assert.equal(blocked.action,null);
+  assert.equal(blocked.planKey,"");
+  assert.equal(await readFile(join(dir,"shots/local.png"),"utf8"),"snapshot");
+  assert.equal(await readFile(join(dir,"desktop/resources/app.html"),"utf8"),"1.0.0");
+  assert.equal(f.runtime.records.get(id)?.status,"active");
 });
 
 test("confirmed update previews missing dependencies, serializes concurrent requests and keeps a stopped target stopped", async t => {
@@ -415,7 +571,7 @@ async function isolatedManager(root: string, plugins: unknown[], installedBuilds
   const core = join(root, "core"), market = join(root, "market");
   await mkdir(core);
   await mkdir(join(market, "inventories"), { recursive: true });
-  for (const file of ["cache-advice.ts", "channel-history.ts", "channel-receipts.ts", "community-install-receipts.ts", "diagnostics.ts", "download-sources.ts", "instance-directory.ts", "log-output.ts", "logger.ts", "memory.ts", "model-config.ts", "model-connection.ts", "model-context.ts", "model-http.ts", "model-usage.ts", "network-proxy.ts", "official-package-download.ts", "official-package-files.ts", "official-plugins.ts", "optional-services.ts", "package-host-range.ts", "package-update-journal.ts", "plugin-api.ts", "plugin-compatibility.ts", "plugin-events.ts", "plugin-http-bridge.ts", "plugin-process.ts", "plugin-removal-files.ts", "plugin-removal-recovery.ts", "plugin-replacement-recovery.ts", "plugin-rpc.ts", "plugin-state.ts", "provenance.ts", "reasoning-compatibility.ts", "runtime.ts", "sender-profile.ts", "session-background.ts", "storage-errors.ts", "time.ts", "web-errors.ts"]) {
+  for (const file of ["cache-advice.ts", "channel-history.ts", "channel-receipts.ts", "community-install-receipts.ts", "diagnostics.ts", "download-sources.ts", "instance-directory.ts", "log-output.ts", "logger.ts", "memory.ts", "model-config.ts", "model-connection.ts", "model-context.ts", "model-http.ts", "model-usage.ts", "network-proxy.ts", "official-package-download.ts", "official-package-files.ts", "official-plugins.ts", "optional-services.ts", "package-host-range.ts", "package-mutable-json.ts", "package-update-journal.ts", "plugin-api.ts", "plugin-compatibility.ts", "plugin-events.ts", "plugin-http-bridge.ts", "plugin-process.ts", "plugin-removal-files.ts", "plugin-removal-recovery.ts", "plugin-replacement-recovery.ts", "plugin-rpc.ts", "plugin-state.ts", "provenance.ts", "reasoning-compatibility.ts", "runtime.ts", "sender-profile.ts", "session-background.ts", "storage-errors.ts", "time.ts", "web-errors.ts"]) {
     await copyFile(new URL("../core/" + file, import.meta.url), join(core, file));
   }
   await writeFile(join(market, "official-releases.json"), JSON.stringify({ plugins, installedBuilds }));

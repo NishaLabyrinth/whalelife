@@ -7,17 +7,19 @@ import { constants } from "node:fs";
 import { copyFile, link, lstat, mkdir, mkdtemp, readdir, readFile, rename, rm, rmdir, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { parse } from "yaml";
-import { directoryAt, digestFile, isPackageDataPath, validPackagePath, withRemovalTransaction,
+import { directoryAt, digestFile, isPackageDataPath, validPackagePath, verifyRuntimePath, withRemovalTransaction,
   type OfficialPackageSpec } from "./official-package-files.ts";
 import { beginRemoval, pluginRemovalBackups } from "./plugin-removal-recovery.ts";
+import { runtimePaths } from "./package-mutable-json.ts";
 
 export { pluginRemovalBackups, recoverPluginRemovals } from "./plugin-removal-recovery.ts";
-type RemovalSpec = Pick<OfficialPackageSpec, "directory" | "preserve">;
+type RemovalSpec = Pick<OfficialPackageSpec, "directory" | "preserve" | "runtimePaths">;
 type ProgramFile = { path: string; size: number; sha256: string };
 type ManifestIdentity = { id: string; version: string; repository?: string };
 type ProgramTree = { files: ProgramFile[]; directories: string[] };
 
 function validate(spec: RemovalSpec) {
+  runtimePaths(spec.runtimePaths);
   if (!/^plugins\/[a-z][a-z0-9-]*(?:\/sub\/[a-z][a-z0-9-]*)*$/.test(spec.directory) ||
       spec.preserve?.some(path => !validPackagePath(path))) throw Error("插件目录或资料保留路径无效。");
 }
@@ -39,6 +41,10 @@ async function scan(root: string, spec: RemovalSpec): Promise<ProgramTree> {
       if (!validPackagePath(path)) throw Error("安装目录内有无法安全备份的文件名。");
       const source = join(directory, name), info = await lstat(source);
       if (info.isSymbolicLink() || (!info.isFile() && !info.isDirectory())) throw Error("插件文件使用了链接或特殊文件：" + path);
+      if (spec.runtimePaths?.includes(path)) {
+        await verifyRuntimePath(source);
+        continue;
+      }
       if (isPackageDataPath(path, spec.preserve)) continue;
       if (info.isDirectory()) {
         directories.push(path);

@@ -9,6 +9,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createGunzip } from "node:zlib";
 import { directoryAt, renameDirectory } from "./instance-directory.ts";
+import { MAX_MUTABLE_JSON_BYTES, mergeMutableJson, mutableJsonPaths, runtimePaths, validateMutableJson } from "./package-mutable-json.ts";
 import { recoverReplacementDirectories, replacementIdentity, replacementFormat, replacementName,
   retireReplacement, type ReplacementJournal } from "./plugin-replacement-recovery.ts";
 
@@ -19,18 +20,27 @@ export interface OfficialPackageSpec {
   sha256: string;
   recognitionOnly?: boolean;
   preserve?: readonly string[];
+  runtimePaths?: readonly string[];
+  mutableJson?: readonly string[];
+  // Historical inventory digests identify files, not the archive containing their original defaults.
+  archiveSha256?: string;
+  mutableDigest?: string;
 }
 export interface OfficialFileState {
   state: "absent" | "installed" | "blocked";
+  runtimeConflict?: boolean;
   reason?: string;
   bundledPluginIds?: string[];
   independentPluginIds?: string[];
+  mutableDigest?: string;
+  modifiedJson?: string[];
 }
 interface PackageFile { path: string; size: number; sha256: string }
 interface Inventory {
   files: PackageFile[];
   byPath: Map<string, PackageFile>;
   directories: Set<string>;
+  runtimeNames?: Map<string,string>;
 }
 const hashPattern = /^[a-f0-9]{64}$/;
 const held = new Map<string, Promise<void>>();
@@ -80,7 +90,7 @@ export function inventoryOf(header: Buffer): Inventory {
 
 // gzip wraps one UTF-8 inventory line followed by each file's exact bytes in inventory order.
 async function readPackage(path: string, staging?: string, expected?: Inventory,
-  manifests?: Map<string, Buffer>): Promise<Inventory> {
+  manifests?: Map<string, Buffer>, configs?: Set<string>): Promise<Inventory> {
   const compressed = createReadStream(path), gzip = createGunzip({ chunkSize: 256 * 1024 });
   compressed.on("error", error => gzip.destroy(error)).pipe(gzip);
   const header: Buffer[] = [], created = new Set<string>();
@@ -108,8 +118,9 @@ async function readPackage(path: string, staging?: string, expected?: Inventory,
       while (index < inventory.files.length) {
         const file = inventory.files[index];
         if (offset === bytes.length && file.size > written) break;
-        const capture = manifests && /^(?:sub\/[^/]+\/)*plugin\.yaml$/.test(file.path);
-        if (capture && (file.size > 128 * 1024 || manifests.size >= 256)) throw Error("发行包插件清单过大或子插件过多");
+        const capture = manifests && (configs ? configs.has(file.path) : /^(?:sub\/[^/]+\/)*plugin\.yaml$/.test(file.path));
+        if (capture && !configs && (file.size > 128 * 1024 || manifests.size >= 256)) throw Error("发行包插件清单过大或子插件过多");
+        if (capture && configs && file.size > MAX_MUTABLE_JSON_BYTES) throw Error("发行包配置文件过大：" + file.path);
         if (staging && !handle) {
           const target = join(staging!, file.path), parent = dirname(target);
           if (!created.has(parent)) { await mkdir(parent, { recursive: true }); created.add(parent); }
@@ -180,6 +191,40 @@ export async function digestFile(path: string, expectedSize?: number, fresh = fa
   return digest;
 }
 
+class RuntimePathConflict extends Error {}
+// Program files may neither contain nor replace retained data, including on
+// case-insensitive volumes. Build the lookup only for packages that need it.
+function checkRuntimeInventory(inventory: Inventory, paths: readonly string[]) {
+  if (!paths.length) return;
+  if (!inventory.runtimeNames) {
+    const names = new Map<string,string>();
+    for (const name of inventory.directories) names.set(name.toLowerCase(), name);
+    for (const file of inventory.files) names.set(file.path.toLowerCase(), file.path);
+    inventory.runtimeNames = names;
+  }
+  for (const path of paths) {
+    let prefix = "";
+    for (const part of path.split("/")) {
+      prefix = prefix ? prefix + "/" + part : part;
+      const actual = inventory.runtimeNames.get(prefix.toLowerCase());
+      if (!actual) break;
+      if (actual !== prefix || prefix === path || inventory.byPath.has(actual))
+        throw new RuntimePathConflict("运行数据路径与发行包程序文件冲突：" + path);
+    }
+  }
+}
+
+function reviewedPaths(spec: OfficialPackageSpec, inventory: Inventory) {
+  const paths = mutableJsonPaths(spec.mutableJson);
+  checkRuntimeInventory(inventory, runtimePaths(spec.runtimePaths, paths));
+  for (const path of paths) {
+    const file = inventory.byPath.get(path);
+    if (!file || !safePath(path) || isPackageDataPath(path, spec.preserve) || file.size > MAX_MUTABLE_JSON_BYTES)
+      throw Error("审核的 JSON 配置与发行文件清单不符：" + path);
+  }
+  return paths;
+}
+
 async function releaseAt(root: string, spec: OfficialPackageSpec) {
   if (!/^plugins\/[a-z][a-z0-9-]*(?:\/sub\/[a-z][a-z0-9-]*)*$/.test(spec.directory) || !hashPattern.test(spec.sha256) ||
       spec.preserve?.some(path => !safePath(path))) throw Error("官方插件目录或摘要无效");
@@ -204,6 +249,7 @@ async function releaseAt(root: string, spec: OfficialPackageSpec) {
     }
     if (spec.preserve?.length && entry.inventory.files.some(file => isPackageDataPath(file.path, spec.preserve!)))
       throw Error("历史清单包含需保留的用户资料");
+    reviewedPaths(spec, entry.inventory);
     return { cache: join(root, ".artifacts", "official-packages"), archive, inventory: entry.inventory };
   }
   const cache = await directoryAt(root, ".artifacts/official-packages");
@@ -222,17 +268,66 @@ async function releaseAt(root: string, spec: OfficialPackageSpec) {
   if (spec.preserve?.length && entry.inventory.files.some(file => isPackageDataPath(file.path, spec.preserve!))) {
     throw Error("发行包包含用户配置或持久数据");
   }
+  reviewedPaths(spec, entry.inventory);
   return { cache, archive, inventory: entry.inventory };
+}
+
+const sha = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
+async function readConfig(base: string, path: string) {
+  const parent = path.slice(0, Math.max(0, path.lastIndexOf("/")));
+  if (!await directoryAt(base, parent)) throw Error("找不到配置文件目录：" + path);
+  const file = join(base, path);
+  const stat = await lstat(file);
+  if (!stat.isFile() || stat.nlink !== 1 || stat.size > MAX_MUTABLE_JSON_BYTES)
+    throw Error("JSON 配置不是普通独立文件或超过大小限制：" + path);
+  const stamp = await fileStamp(file);
+  const bytes = await readFile(file);
+  if ((await fileStamp(file)).key !== stamp.key) throw Error("读取期间插件配置已变化：" + path);
+  validateMutableJson(bytes, path);
+  return bytes;
+}
+
+function configDigest(files: Map<string, Buffer>) {
+  const hash = createHash("sha256");
+  for (const [path, bytes] of files) hash.update(path).update("\0").update(sha(bytes));
+  return hash.digest("hex");
 }
 function subDirectory(path: string) {
   return /^(?:sub\/[^/]+\/)*sub$/.test(path);
 }
 type RetainedPaths = { data: string[]; children: string[] };
+
+export async function verifyRuntimePath(file: string, deep = true): Promise<void> {
+  const info = await lstat(file);
+  if (info.isSymbolicLink() || (!info.isDirectory() && (!info.isFile() || info.nlink !== 1)))
+    throw Error("插件运行数据包含链接或特殊文件，已保留原文件：" + file);
+  if (deep && info.isDirectory()) {
+    for (const name of await readdir(file)) await verifyRuntimePath(join(file, name));
+  }
+}
+
+/** On uninstall keep only the exact names that still have data, never plugin contents. */
+export async function existingRuntimePaths(root: string, directory: string, paths?: readonly string[]) {
+  const retained: string[] = [];
+  for (const path of runtimePaths(paths)) {
+    const slash = path.lastIndexOf("/"), name = path.slice(slash + 1);
+    const parent = await directoryAt(root, slash < 0 ? directory : directory + "/" + path.slice(0, slash));
+    if (!parent) continue;
+    const matches = (await readdir(parent)).filter(f => f.toLowerCase() === name.toLowerCase());
+    if (!matches.length) continue;
+    if (matches.length !== 1 || matches[0] !== name) throw Error("运行数据路径大小写不一致：" + path);
+    await verifyRuntimePath(join(parent, name));
+    retained.push(path);
+  }
+  return retained;
+}
+
 async function inspectTree(root: string, spec: OfficialPackageSpec, inventory: Inventory, fresh = false,
   retained?: RetainedPaths, partial?: Set<string>, independent?: string[], listDifferences = false): Promise<OfficialFileState> {
   const base = await directoryAt(root, spec.directory);
   if (!base) return { state: "absent" };
   const seen = new Set<string>();
+  const runtime = runtimePaths(spec.runtimePaths, spec.mutableJson);
   const differences: string[] = [];
   let differenceCount = 0;
   function difference(reason: string, path: string) {
@@ -246,6 +341,11 @@ async function inspectTree(root: string, spec: OfficialPackageSpec, inventory: I
   async function visit(parent: string) {
     for (const item of await readdir(join(base!, parent), { withFileTypes: true })) {
       const path = parent ? parent + "/" + item.name : item.name;
+      if (runtime.includes(path)) {
+        await verifyRuntimePath(join(base!, path), fresh || listDifferences);
+        retained?.data.push(path);
+        continue;
+      }
       if (isPackageDataPath(path, spec.preserve)) {
         if (item.isSymbolicLink()) throw Error(`持久目录或配置使用了链接：${path}`);
         retained?.data.push(path);
@@ -263,7 +363,8 @@ async function inspectTree(root: string, spec: OfficialPackageSpec, inventory: I
           }
           continue;
         }
-        const containsPreserved = spec.preserve?.some(value => value.toLowerCase().startsWith(path.toLowerCase() + "/"));
+        const containsPreserved = runtime.some(value => value.startsWith(path + "/")) ||
+          spec.preserve?.some(value => value.toLowerCase().startsWith(path.toLowerCase() + "/"));
         if (!inventory.directories.has(path) && !subDirectory(path) && !containsPreserved) {
           difference("无法确认目录归属", path);
           continue; // Show the directory itself; its unowned contents can include private user files.
@@ -282,9 +383,19 @@ async function inspectTree(root: string, spec: OfficialPackageSpec, inventory: I
     if (!seen.has(file.path)) difference("缺少发行文件", file.path);
     else partial?.add(file.path);
   }
+  // An edited configuration must still go through the existing backup-based removal flow.
+  const configs = new Map<string, Buffer>(), modifiedJson: string[] = [];
+  if (!listDifferences && !partial) for (const path of reviewedPaths(spec, inventory)) {
+    const bytes = await readConfig(base, path);
+    configs.set(path, bytes);
+    if (sha(bytes) !== inventory.byPath.get(path)!.sha256) modifiedJson.push(path);
+  }
+  const mutableDigest = configs.size ? configDigest(configs) : undefined;
+  if (spec.mutableDigest && mutableDigest !== spec.mutableDigest)
+    throw Error("预览后插件配置发生变化，请刷新并重新确认。");
   for (let i = 0; i < files.length; i += 16) {
     await Promise.all(files.slice(i, i + 16).map(async file => {
-      if (seen.has(file.path) && await digestFile(join(base, file.path), file.size, fresh) !== file.sha256)
+      if (seen.has(file.path) && !configs.has(file.path) && await digestFile(join(base, file.path), file.size, fresh) !== file.sha256)
         difference("文件与已审核发行包不一致", file.path);
     }));
   }
@@ -294,7 +405,7 @@ async function inspectTree(root: string, spec: OfficialPackageSpec, inventory: I
     if (remaining) lines.push(`另有 ${remaining} 处未显示。`);
     return {state:"blocked", reason:lines.join("\n")};
   }
-  return { state: "installed" };
+  return { state: "installed", ...(mutableDigest && { mutableDigest, modifiedJson }) };
 }
 async function serialized<T>(root: string, work: () => Promise<T>) {
   const key = resolve(root).toLowerCase(), previous = held.get(key);
@@ -324,7 +435,8 @@ export async function inspectOfficialFiles(root: string, spec: OfficialPackageSp
       }
       return {...await inspectTree(root, spec, inventory, false, undefined, undefined, ownership.independentPluginIds, communityRemoval), ...ownership};
     }
-    catch (error) { return { state: "blocked", reason: errorText(error), ...ownership }; }
+    catch (error) { return { state: "blocked", reason: errorText(error), ...ownership,
+      ...(error instanceof RuntimePathConflict && {runtimeConflict:true}) }; }
   });
 }
 
@@ -344,7 +456,10 @@ async function change(root: string, spec: OfficialPackageSpec, install: boolean,
     const moved: PackageFile[] = [], made = new Set<string>(), checked = new Set<string>();
     let keepBackup = false, removalCommitted = false;
     try {
-      if (install) await readPackage(archive, staging, inventory);
+      if (install) {
+        await readPackage(archive, staging, inventory);
+        for (const path of reviewedPaths(spec, inventory)) await readConfig(staging, path);
+      }
       const base = (await directoryAt(root, spec.directory, install, made))!;
       // Publish the manifest last on install; hide it first on uninstall.
       const files = inventory.files.filter(file => file.path !== "plugin.yaml" && (!partial || partial.has(file.path)));
@@ -467,19 +582,89 @@ async function vacant(path: string) {
 }
 
 // Do not follow links while copying data: a failed trial must be reversible within this instance.
-async function dataStamp(file: string) {
+async function dataStamp(file: string, independent = false) {
   const info = await lstat(file, { bigint: true });
-  if (!info.isDirectory() && !info.isFile()) throw Error("插件资料包含链接或特殊文件，无法完整备份：" + file);
+  if (!info.isDirectory() && (!info.isFile() || (independent && info.nlink !== 1n)))
+    throw Error("插件资料包含链接或特殊文件，无法完整备份：" + file);
   return [info.dev, info.ino, info.size, info.mtimeNs, info.ctimeNs].join("/");
 }
-async function copyPluginData(source: string, target: string, stamps: Map<string, string>) {
+async function copyPluginData(source: string, target: string, stamps: Map<string, string>, independent = false) {
   await mkdir(dirname(target), { recursive: true });
   await cp(source, target, {
     recursive: true, force: false, errorOnExist: true, preserveTimestamps: true, mode: constants.COPYFILE_FICLONE,
     filter: async file => {
-      stamps.set(file, await dataStamp(file));
+      stamps.set(file, await dataStamp(file, independent));
       return true;
     },
+  });
+}
+
+// A recognition inventory alone has hashes but no original values. Only a verified
+// archive with matching file digests can supply defaults for a three-way merge.
+async function defaults(root: string, spec: OfficialPackageSpec, paths: string[], inventory: Inventory) {
+  const sha256 = spec.recognitionOnly ? spec.archiveSha256 : spec.sha256;
+  if (!sha256) throw Error("缺少可核对的原版配置发行包，已保留原文件。");
+  const pkg = await releaseAt(root, { ...spec, sha256, recognitionOnly:false });
+  const contents = new Map<string, Buffer>();
+  await readPackage(pkg.archive, undefined, pkg.inventory, contents, new Set(paths));
+  for (const path of paths) {
+    const bytes = contents.get(path);
+    if (!bytes || sha(bytes) !== inventory.byPath.get(path)?.sha256)
+      throw Error("发行包内配置与审核清单不符：" + path);
+    validateMutableJson(bytes, path);
+  }
+  return contents;
+}
+
+async function mergedConfigs(root: string, old: OfficialPackageSpec, next: OfficialPackageSpec,
+  previous: Inventory, target: Inventory, candidate?: string) {
+  const local = new Map<string, Buffer>();
+  for (const path of reviewedPaths(old, previous)) {
+    local.set(path, await readConfig(join(root, old.directory), path));
+  }
+  if (old.mutableDigest && old.mutableDigest !== configDigest(local))
+    throw Error("预览后插件配置发生变化，请刷新并重新确认。");
+  const paths = reviewedPaths(next, target);
+  const changed = [...local.keys()].filter(path => sha(local.get(path)!) !== previous.byPath.get(path)!.sha256);
+  for (const path of changed) if (!paths.includes(path))
+    throw Error("新版未审核同路径配置，已保留原文件：" + path);
+  const result = new Map<string, Buffer>();
+  if (paths.length) {
+    if (candidate) {
+      for (const path of paths) {
+        const bytes = await readConfig(candidate, path);
+        if (sha(bytes) !== target.byPath.get(path)!.sha256) throw Error("新版配置文件已变化：" + path);
+        result.set(path, bytes);
+      }
+    } else for (const [path, bytes] of await defaults(root, next, paths, target)) result.set(path, bytes);
+  }
+  if (changed.length) {
+    const original = await defaults(root, old, changed, previous);
+    for (const path of changed)
+      result.set(path, mergeMutableJson(original.get(path)!, local.get(path)!, result.get(path)!, path));
+  }
+  return {result, changed, digest:local.size ? configDigest(local) : undefined};
+}
+
+function updateRuntimePaths(old: OfficialPackageSpec, next: OfficialPackageSpec) {
+  return runtimePaths([...new Set([...runtimePaths(old.runtimePaths), ...runtimePaths(next.runtimePaths)])], next.mutableJson);
+}
+
+/** Preview never downloads. After confirmation check even a previously cold cache before stopping any plugin. */
+export async function checkPackageUpdate(root: string, old: OfficialPackageSpec, next: OfficialPackageSpec, phase: "preview" | "apply") {
+  if (!old.mutableJson?.length && !next.mutableJson?.length && !old.runtimePaths?.length && !next.runtimePaths?.length) return;
+  return serialized(root, async () => {
+    const runtime = updateRuntimePaths(old, next);
+    if (old.runtimePaths?.length) await existingRuntimePaths(root, old.directory, old.runtimePaths);
+    try {
+      const prior = await releaseAt(root, old);
+      checkRuntimeInventory(prior.inventory, runtime);
+      const target = await releaseAt(root, {...next, runtimePaths:runtime});
+      if (!await directoryAt(root, old.directory)) throw Error("找不到已安装插件的目录。");
+      await mergedConfigs(root, old, next, prior.inventory, target.inventory);
+    } catch (error) {
+      if (phase !== "preview" || errorText(error) !== "尚未取得已验证的发行包") throw error;
+    }
   });
 }
 
@@ -495,7 +680,7 @@ async function replacementPaths(root: string, tree: string, old: OfficialPackage
     // A previous uninstall can leave a data-only directory at the newly bundled child's path.
     const nested: RetainedPaths = { data: [], children: [] }, prefix = path + "/";
     const preserve = old.preserve?.filter(name => name.startsWith(prefix)).map(name => name.slice(prefix.length));
-    try { await inspectTree(tree, {...old, directory:path, preserve}, empty, true, nested); }
+    try { await inspectTree(tree, {directory:path, sha256:old.sha256, preserve}, empty, true, nested); }
     catch (error) { throw Error("新发行包与已有独立子插件目录冲突：" + path + "，" + errorText(error)); }
     for (const name of nested.data) retained.data.push(prefix + name);
     for (const name of nested.children) retained.children.push(prefix + name);
@@ -510,9 +695,11 @@ export async function replaceOfficialFiles(root: string, oldSpec: OfficialPackag
     if (oldSpec.directory !== newSpec.directory || newSpec.recognitionOnly) throw Error("更新必须替换同一插件的已审核发行包。");
     const directory = oldSpec.directory;
     const preserve = [...new Set([...(oldSpec.preserve ?? []), ...(newSpec.preserve ?? [])])];
-    const oldFiles = { ...oldSpec, preserve }, newFiles = { ...newSpec, preserve };
+    const runtime = updateRuntimePaths(oldSpec, newSpec);
+    const oldFiles = { ...oldSpec, preserve }, newFiles = { ...newSpec, preserve, ...(runtime.length && {runtimePaths:runtime}) };
     await checkPendingReplacement(root, directory);
     const old = await releaseAt(root, oldFiles), next = await releaseAt(root, newFiles);
+    checkRuntimeInventory(old.inventory, runtime);
     const base = join(root, directory);
     if (!await directoryAt(root, directory)) throw Error("原版本程序文件缺失，无法安全更新。");
     const {independent} = await replacementPaths(root, base, oldFiles, next.inventory);
@@ -533,7 +720,7 @@ export async function replaceOfficialFiles(root: string, oldSpec: OfficialPackag
       if (published) {
         if (await directoryAt(root, directory) !== base || await replacementIdentity(base) !== trialIdentity)
           throw Error("更新后目标目录发生变化，已保留更新前备份：" + original);
-        await renameDirectory(base, failed, trialIdentity);
+        await renameDirectory(base, failed, trialIdentity, "stopped-plugin");
         published = false;
         childSource = failed;
       }
@@ -563,13 +750,22 @@ export async function replaceOfficialFiles(root: string, oldSpec: OfficialPackag
       await writeFile(join(stage, "transaction.json"), JSON.stringify(journal), { flag: "wx", mode: 0o600, flush: true });
       await readPackage(next.archive, candidate, next.inventory);
       if (!await directoryAt(root, directory) || await replacementIdentity(base) !== oldIdentity) throw Error("更新前插件路径已变化。");
-      await renameDirectory(base, original, oldIdentity);
+      const configs = await mergedConfigs(root, oldFiles, newFiles, old.inventory, next.inventory, candidate);
+      // Only the private trial tree receives the merged bytes. The original is
+      // left intact for both in-process rollback and interrupted-update recovery.
+      for (const path of configs.changed) {
+        const file = join(candidate, path);
+        await unlink(file);
+        await writeFile(file, configs.result.get(path)!, {flag:"wx", mode:0o600, flush:true});
+      }
+      await renameDirectory(base, original, oldIdentity, "stopped-plugin");
       displaced = true;
-      const retained = await replacementPaths(root, original, oldFiles, next.inventory);
+      const retained = await replacementPaths(root, original, {...oldFiles, mutableDigest:configs.digest}, next.inventory);
       if (independent.length !== retained.independent.length || retained.independent.some(child => identities.get(child.path) !== child.identity))
         throw Error("更新前独立子插件目录已变化。");
       const stamps = new Map<string, string>();
-      for (const path of retained.data) await copyPluginData(join(original, path), join(candidate, path), stamps);
+      for (const path of retained.data)
+        await copyPluginData(join(original, path), join(candidate, path), stamps, runtime.includes(path));
       // Independently installed children keep the same files, even if they write data during
       // the trial and the parent later rolls back. A new bundle cannot claim an existing child.
       for (const child of independent) {
@@ -585,7 +781,8 @@ export async function replaceOfficialFiles(root: string, oldSpec: OfficialPackag
         if (await dataStamp(path) !== stamp) throw Error("复制期间插件资料已变化，请等待写入结束后再试：" + path);
       }
       if (await replacementIdentity(candidate) !== trialIdentity ||
-          (await inspectTree(stage, { ...newFiles, directory: "candidate" }, next.inventory)).state !== "installed")
+          (await inspectTree(stage, { ...newFiles, directory: "candidate",
+            mutableDigest: configs.result.size ? configDigest(configs.result) : undefined }, next.inventory)).state !== "installed")
         throw Error("切换前新版文件已变化。");
       await vacant(base);
       await renameDirectory(candidate, base, trialIdentity);

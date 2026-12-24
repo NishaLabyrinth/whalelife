@@ -7,6 +7,51 @@ const release = { version:"1.2.0", hostRange:"0.1.0", platform:"any", arch:"any"
   sizeBytes:100, assetUrl:repo + "/releases/download/v1.2.0/sample-1.2.0.wlpkg.gz", dependencies:{} };
 const item = {id:"sample", name:"示例", description:"测试", repository:repo, installation:repo, dependencies:[]};
 
+test("运行路径按社区发行包审核，不能掩盖可合并配置或自动扩展到其他版本", () => {
+  const runtimePaths = ["desktop/.user-data", "desktop/logs", "desktop/window.json", "shots"];
+  const parse = (...verifiedReleases: unknown[]) =>
+    reviewedCommunityEntries({official:[], community:[{...item, verifiedReleases}]})[0].verifiedReleases!;
+  const row = {...release, runtimePaths, mutableJson:["prefs.json"]};
+  const [current, other] = parse(row, {...release, hostRange:">=0.1.1", sha256:"b".repeat(64)});
+  assert.deepEqual(current.runtimePaths, runtimePaths);
+  assert.notEqual(current.runtimePaths, runtimePaths);
+  assert.deepEqual(current.mutableJson, row.mutableJson);
+  assert.ok(!Object.hasOwn(other, "runtimePaths"));
+  assert.deepEqual(parse({...release, runtimePaths:[]})[0].runtimePaths, []);
+  assert.throws(() => reviewedCommunityEntries({official:[], community:[{...item, runtimePaths}]}), /runtimePaths/);
+  for (const invalid of [null, "shots", ["*"], ["../shots"], ["index.ts"], ["shots","shots"], ["prefs.json"],
+    ["sub/other/shots"], ["node_modules/tool"], ["plugin.yaml"], ["plugins\\logs"], ["shots","shots/old"],
+    ["desktop/shots","Desktop/logs"], ["config"], ["log.exe"], ["prefs.json/child"], ["logs/COM1.log"],
+    ["d".repeat(257)], Array.from({length:33},(_,i) => "log" + i)]) {
+    const bad = {...item, id:"bad", verifiedReleases:[{...row, runtimePaths:invalid}]};
+    const skipped: string[] = [];
+    const valid = reviewedCommunityEntries({official:[], community:[bad, {...item, verifiedReleases:[row]}]},
+      error => skipped.push(error.pluginId));
+    assert.deepEqual(skipped, ["bad"]);
+    assert.deepEqual(valid.map(entry => entry.id), [item.id]);
+  }
+});
+
+test("社区配置路径只对声明它的审核发行包生效，无效声明只隔离所属插件", () => {
+  const parse = (...verifiedReleases: unknown[]) =>
+    reviewedCommunityEntries({official:[], community:[{...item, verifiedReleases}]})[0].verifiedReleases!;
+  const mutableJson = ["gm-settings.json", "game-settings.json"];
+  const [old, current] = parse(release, {...release, hostRange:">=0.1.1", sha256:"b".repeat(64), mutableJson});
+  assert.ok(!Object.hasOwn(old, "mutableJson"));
+  assert.deepEqual(current.mutableJson, mutableJson);
+  assert.notEqual(current.mutableJson, mutableJson);
+  assert.deepEqual(parse({...release, mutableJson:[]})[0].mutableJson, []);
+  const good = {...item, verifiedReleases:[release]};
+  assert.throws(() => reviewedCommunityEntries({official:[], community:[{...good, mutableJson}]}), /mutableJson/);
+  for (const invalid of [null, "name.json", ["*.json"], ["../file.json"], ["package.json"], ["same.json","same.json"]]) {
+    const broken = {...item, id:"broken", verifiedReleases:[{...release, mutableJson:invalid}]};
+    const skipped: string[] = [];
+    const reviewed = reviewedCommunityEntries({official:[], community:[broken, good]}, error => skipped.push(error.pluginId));
+    assert.deepEqual(skipped, ["broken"]);
+    assert.deepEqual(reviewed.map(entry => entry.id), [item.id]);
+  }
+});
+
 test("收录与逐包审核独立；发行记录只能引用原仓库、已审版本和固定摘要", () => {
   const parse = (entry: object) => reviewedCommunityEntries({official:[], community:[entry]});
   assert.deepEqual(parse(item), []);
