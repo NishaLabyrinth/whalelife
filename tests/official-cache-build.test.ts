@@ -38,6 +38,13 @@ async function fixture(id = "qq") {
   return { root, checkout, cache, build, pack, release, plugin };
 }
 
+test("cache builder refuses a program file in a reviewed runtime path before writing the archive", async () => {
+  const f = await fixture("games");
+  await f.build();
+  await assert.rejects(cacheBuild({ ...f, release: { ...f.release, runtimePaths: ["NOTICE.md"] } }), /runtimePaths/);
+  assert.deepEqual(await readdir(f.cache), []);
+});
+
 test("QQ packages must match the exact platform, architecture and connection mode before caching", async () => {
   const f = await fixture();
   for (const [platform, arch, mode] of [

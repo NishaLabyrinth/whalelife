@@ -33,6 +33,25 @@ test("market requires the same mutable settings on all targets of one community 
   assert.throws(() => check({ ...linux, mutableJson: paths.slice(1) }), /mutableJson/);
 });
 
+test("runtime paths belong to a reviewed archive, independent of target platform and path order", () => {
+  const windows = { version: "1.0.0", sha256: "a".repeat(64), runtimePaths: ["desktop/logs", "shots"] };
+  const check = (second: unknown) => checkCommunitySettings({ id: "sample", verifiedReleases: [windows, second] });
+  check({ ...windows, runtimePaths: ["shots", "desktop/logs"] });
+  check({ ...windows, sha256: "b".repeat(64), runtimePaths: ["shots"] });
+  assert.throws(() => check({ ...windows, runtimePaths: ["shots"] }), /runtimePaths/);
+  assert.throws(() => check({ ...windows, runtimePaths: undefined }), /runtimePaths/);
+});
+
+test("official runtime paths must be separate from every packaged file", () => {
+  const { windows, check } = fixture("games");
+  check({ ...windows, runtimePaths: ["shots", "desktop/window.json"] });
+  const inventory = JSON.parse(readFileSync(new URL("../market/inventories/" + windows.inventorySha256 + ".json", import.meta.url), "utf8"));
+  const nested = inventory.files.find((f: {path:string}) => f.path.includes("/")).path;
+  for (const path of [nested, nested.toUpperCase(), nested + "/logs", nested.split("/")[0]]) {
+    assert.throws(() => check({ ...windows, runtimePaths: [path] }), /runtimePaths/);
+  }
+});
+
 test("market rejects mutable settings missing from the reviewed official inventory", () => {
   const { windows, check } = fixture("games");
   assert.throws(() => check({ ...windows, mutableJson: ["missing-defaults.json"] }), /mutableJson/);

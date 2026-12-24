@@ -23,6 +23,19 @@ async function digest(file) {
   return hash.digest("hex");
 }
 
+// A runtime path can share a directory with the program, never a file or subtree.
+export function checkRuntimeFile(name, runtimePaths = []) {
+  for (const runtime of runtimePaths) {
+    const parts = name.split("/"), data = runtime.split("/");
+    const count = Math.min(parts.length, data.length);
+    for (let i = 0; i < count; i++) {
+      if (parts[i].toLowerCase() !== data[i].toLowerCase()) break;
+      if (parts[i] !== data[i] || i + 1 === count)
+        throw Error("runtimePaths 与发行包文件冲突：" + runtime + " / " + name);
+    }
+  }
+}
+
 // Read only files explicitly named by the plugin's own build tool.
 async function inventory(directory, plugin, release) {
   const manifest = join(directory, "BUILD.json");
@@ -44,6 +57,7 @@ async function inventory(directory, plugin, release) {
   const seen = new Set();
   for (const file of files) {
     const name = file.path;
+    checkRuntimeFile(name, release.runtimePaths);
     const parts = name.split("/");
     if (/[\\:\x00-\x1f]/u.test(name) || parts.some(p => !p || p === "." || p === "..") ||
         /^(?:data|config|logs|\.git|\.artifacts)(?:\/|$)/i.test(name) ||

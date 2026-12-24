@@ -10,6 +10,7 @@ import { reviewedCommunityEntries } from "../../core/community-reviews.ts";
 import { compareVersions, parseHostRange } from "../../core/package-host-range.ts";
 import { officialUpdateEntries } from "../../core/official-update-registry.ts";
 import { inspectCommunityIcon } from "./review-community-icon.mjs";
+import { checkRuntimeFile } from "./cache-official.mjs";
 
 const read = path => readFileSync(new URL(path, import.meta.url), "utf8");
 const context = { window: {}, URL };
@@ -23,17 +24,19 @@ for (const entry of catalog.community) {
   assert.equal(entry.icon, "assets/community-icons/" + inspectCommunityIcon(bytes).sha256 + ".png", entry.id + ": icon digest mismatch");
 }
 const reviewedCommunity = reviewedCommunityEntries(catalog);
-// One reviewed archive may target several systems. Its writable defaults must
-// stay the same even when each target has a different minimum host version.
+// The same reviewed archive must have the same data policy on every platform.
 export function checkCommunitySettings(entry) {
   const byDigest = new Map();
   for (const release of entry.verifiedReleases ?? []) {
-    const paths = (release.mutableJson ?? []).toSorted();
-    if (byDigest.has(release.sha256)) {
-      assert.deepEqual(paths, byDigest.get(release.sha256),
-        entry.id + " v" + release.version + ": 同一发行包的 mutableJson 必须一致");
+    for (const field of ["mutableJson", "runtimePaths"]) {
+      const key = release.sha256 + "/" + field;
+      const paths = (release[field] ?? []).toSorted();
+      if (byDigest.has(key)) {
+        assert.deepEqual(paths, byDigest.get(key),
+          entry.id + " v" + release.version + ": 同一发行包的 " + field + " 必须一致");
+      }
+      byDigest.set(key, paths);
     }
-    byDigest.set(release.sha256, paths);
   }
 }
 const packagedIds = new Set(reviewedCommunity.map(entry => entry.id));
@@ -61,7 +64,7 @@ const ids = Array.from(official, plugin => plugin.id);
 assert.equal(new Set(ids).size, ids.length, "Duplicate official plugin id");
 assert.deepEqual(manifest.plugins.map(plugin => plugin.id), ids, "Catalog and manifest order differ");
 
-function checkInventory(digest, preserved = [], shared = false, mutableJson = []) {
+function checkInventory(digest, preserved = [], shared = false, mutableJson = [], runtimePaths = []) {
   assert.match(digest, /^[a-f0-9]{64}$/);
   const raw = readFileSync(new URL("../inventories/" + digest + ".json", import.meta.url));
   assert.equal(createHash("sha256").update(raw).digest("hex"), digest);
@@ -77,6 +80,7 @@ function checkInventory(digest, preserved = [], shared = false, mutableJson = []
       "Shared official asset contains a native file: " + path);
     const lower = path.toLowerCase();
     assert.ok(!paths.has(lower), "Duplicate inventory path");
+    checkRuntimeFile(path, runtimePaths);
     assert.ok(!/^(?:sub\/[^/]+\/)*(?:data|config|config\.(?:json|ya?ml)|settings\.json|\.env(?:\.[^/]*)?)(?:\/|$)/.test(lower) &&
       !preserved.some(p => lower === p.toLowerCase() || lower.startsWith(p.toLowerCase() + "/")), "Persistent file in inventory");
     paths.add(lower);
@@ -121,6 +125,8 @@ for (const [index, plugin] of manifest.plugins.entries()) checkOfficialPlugin(pl
 
 export function checkOfficialPlugin(plugin, card) {
   assert.ok(!Object.hasOwn(card, "mutableJson"), plugin.id + ": mutableJson 请按发行包登记");
+  assert.ok(!Object.hasOwn(card, "runtimePaths") && !Object.hasOwn(plugin, "runtimePaths"),
+    plugin.id + ": runtimePaths 请按发行包登记");
   assert.ok(!Object.hasOwn(plugin, "parentCompatibility") && !Object.hasOwn(card, "parentCompatibility"),
     plugin.id + ": parentCompatibility 须登记在社区子插件的发行记录中");
   assert.equal(plugin.name, card.name);
@@ -158,10 +164,11 @@ export function checkOfficialPlugin(plugin, card) {
     if (release.recognitionOnly === true) {
       assert.equal(release.delivery, "inventory");
       assert.equal(release.inventoryPath, "market/inventories/" + release.sha256 + ".json");
-      assert.deepEqual(checkInventory(release.sha256, preserved, false, release.mutableJson),
+      assert.deepEqual(checkInventory(release.sha256, preserved, false, release.mutableJson, release.runtimePaths),
         { sizeBytes: release.sizeBytes, fileCount: release.fileCount });
     } else if (release.delivery === "github-release") {
-      assert.equal(checkInventory(release.inventorySha256, preserved, !!sharedSource, release.mutableJson).fileCount, release.fileCount);
+      const inventoryInfo = checkInventory(release.inventorySha256, preserved, !!sharedSource, release.mutableJson, release.runtimePaths);
+      assert.equal(inventoryInfo.fileCount, release.fileCount);
       const asset = sharedSource ?? release;
       const base = repo.href + "/releases/download/v" + release.version + "/" +
         [plugin.id, release.version, asset.platform, asset.arch].join("-");
