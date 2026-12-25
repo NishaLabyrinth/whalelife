@@ -407,7 +407,11 @@ export async function startWeb(config: any, services: any, runtime: any) {
         const stopFallback = () => {
           if (candidate.direct_fallback === true || !setRunningDirectFallback(false)) return "";
           const now = networkProxySummary();
-          return `当前运行中仍是${now.enabled ? "代理 " + now.url : "不使用代理"}，直连回退已关闭。`;
+          const running = `当前运行中仍是${now.enabled ? "代理 " + now.url : "不使用代理"}，直连回退已关闭。`;
+          // 磁盘上的回退还开着：这次关闭没保存成功，重启或重新保存会恢复，得跟用户说清。
+          return settings.direct_fallback === true
+            ? `${running}本次设置未保存。直连回退仅在当前运行中临时关闭，重启或重新保存网络设置后可能恢复。请修正代理地址，再保存关闭状态。`
+            : running;
         };
         if (applyProxy) {
           if (url && !normalizeProxyURL(url) && (url !== settings.url || candidate.enabled))

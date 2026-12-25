@@ -568,3 +568,39 @@ test("运行中仍有代理时，磁盘上被改到应用不了的设置原样�
   assert.equal(after.effective.url, "http://127.0.0.1:9");
   assert.equal(after.effective.directFallback, true);
 });
+
+test("关闭直连回退没保存成功时，报错说明只是当前运行中临时关闭", async t => {
+  const root = await temporaryDirectory("whale-direct-fallback-unsaved-");
+  const envNames = ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"];
+  const savedEnv = new Map(envNames.map(name => [name, process.env[name]]));
+  for (const name of envNames) delete process.env[name];
+  let app: any;
+  t.after(async () => {
+    for (const [name, value] of savedEnv) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+    await app?.close();
+    configureNetworkProxy(undefined, {});
+    configureDownloadSources({ download_mode: "github" });
+  });
+  const setup = await bootWithNetwork(root, { enabled: true, url: "http://127.0.0.1:9", download_mode: "github", direct_fallback: true });
+  app = setup.app;
+  const { network } = setup;
+  const first = await network();
+  assert.equal(first.effective.directFallback, true);
+
+  // 控制台里清空地址并取消回退勾选：这份设置应用不了、保存被拒；磁盘上的回退仍然开着。
+  const rejected = await network({ revision: first.revision, url: "", direct_fallback: false }, 400);
+  assert.match(rejected.error, /代理设置未生效/);
+  assert.match(rejected.error, /直连回退已关闭/);
+  assert.match(rejected.error, /本次设置未保存。直连回退仅在当前运行中临时关闭，重启或重新保存网络设置后可能恢复/);
+  const after = await network();
+  assert.equal(after.settings.direct_fallback, true);
+  assert.equal(after.effective.directFallback, false);
+
+  // 把地址改对再保存关闭，这次才真正写进磁盘。
+  const saved = await network({ revision: after.revision, url: "http://127.0.0.1:9", direct_fallback: false });
+  assert.equal(saved.settings.direct_fallback, false);
+  assert.equal(saved.effective.directFallback, false);
+});
