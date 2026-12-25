@@ -20,6 +20,7 @@ import { OfficialPlugins } from "./official-plugins.ts";
 import { CommunityPackages, installedCommunityPackages, type ReviewedCommunityEntry } from "./community-packages.ts";
 import { readPublishedCommunityReviews } from "./community-reviews.ts";
 import { validPluginId } from "./plugin-state.ts";
+import { normalizeHibernation } from "./plugin-hibernation.ts";
 import { PluginUpdates } from "./plugin-updates.ts";
 import { Marketplace } from "./marketplace.ts";
 import { MarketplacePackages } from "./marketplace-packages.ts";
@@ -457,8 +458,18 @@ export async function startWeb(config: any, services: any, runtime: any) {
         const input = await body(req);
         if (!input || typeof input.revision !== "string" || typeof input.enabled !== "boolean" ||
             !Number.isSafeInteger(input.idleMinutes) || !Array.isArray(input.alwaysOn) ||
-            !input.alwaysOn.every(validPluginId) || Object.keys(input).length !== 4)
+            !input.alwaysOn.every(validPluginId) ||
+            Object.keys(input).some(key => !["revision", "enabled", "idleMinutes", "alwaysOn", "idleMinutesByPlugin"].includes(key)))
           return send(400, { error: "插件休眠设置格式无效。" });
+        // 单插件闲置时间可以不传（老页面）：沿用现存的覆盖，不清空；形状和数值由同一份 normalize 校验。
+        let settings;
+        try {
+          settings = normalizeHibernation({ enabled: input.enabled, idleMinutes: input.idleMinutes,
+            alwaysOn: input.alwaysOn,
+            idleMinutesByPlugin: input.idleMinutesByPlugin === undefined ? current.idleMinutesByPlugin : input.idleMinutesByPlugin });
+        } catch (error) {
+          return send(400, { error: (error as Error).message });
+        }
         if (input.revision !== current.revision)
           return send(409, { error: "插件运行设置已变化，请刷新后重新编辑。" });
         const write = runtimeWrites.then(async () => {
@@ -467,10 +478,12 @@ export async function startWeb(config: any, services: any, runtime: any) {
           for (const plugin of runtime.list()) if (!plugin.builtin) allowed.add(plugin.id);
           for (const id of input.alwaysOn) if (!allowed.has(id))
             return send(404, { error: "找不到已安装的扩展插件：" + id.slice(0, 80) });
-          const { revision, ...settings } = input;
-          const saved = await services.modelConfig.setPluginHibernationSettings(revision, settings);
-          const { enabled, idleMinutes, alwaysOn } = saved;
-          await runtime.setHibernation({ enabled, idleMinutes, alwaysOn });
+          const known = new Set(Object.keys(current.idleMinutesByPlugin));
+          for (const id of Object.keys(settings.idleMinutesByPlugin)) if (!allowed.has(id) && !known.has(id))
+            return send(404, { error: "找不到已安装的扩展插件：" + id.slice(0, 80) });
+          const saved = await services.modelConfig.setPluginHibernationSettings(input.revision, settings);
+          const { revision: _revision, ...savedSettings } = saved;
+          await runtime.setHibernation(savedSettings);
           send(200, view(saved));
         });
         runtimeWrites = write.catch(() => {});
