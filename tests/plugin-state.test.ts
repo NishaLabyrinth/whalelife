@@ -1,9 +1,12 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
+import { getEventListeners } from "node:events";
 import { mkdtemp, mkdir, readFile, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { Runtime } from "../core/runtime.ts";
+import { boot } from "../core/index.ts";
+import { temporaryDirectory } from "./temporary-directory.ts";
 import { startWeb } from "../core/web.ts";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -80,6 +83,113 @@ test("parent off blocks children; child choices survive explicit loading, parent
   assert.equal(runtime.records.get("qq/manual").status, "stopped");
   assert.equal(runtime.records.get("qq/auto").status, "active");
   assert.equal(f.hits.filter(x => x === "qq/manual").length, 1);
+});
+
+for (const action of ["stop", "reload"]) {
+  test(`parent ${action} immediately revokes resident child routes and tools before sibling cleanup finishes`, async t => {
+    const root = await temporaryDirectory("whale-resident-");
+    let host: Awaited<ReturnType<typeof boot>> | undefined;
+    t.after(async () => { await host?.close(); });
+    await mkdir(join(root, "config"));
+    await writeFile(join(root, "config/config.json"), JSON.stringify({
+      log: { level: "error" }, web: { port: 0, open_browser_on_start: false },
+      providers: [], models: [], model_bindings: {}, personas: { a: { name: "A", file: "a.md" } },
+      channels: { web: { persona: "a", permission: "full" } }, memory: { root: "memory", budget_tokens: 6000 },
+    }));
+    async function plugin(id: string, body: string) {
+      const dir = join(root, "plugins", id.split("/").join("/sub/"));
+      await mkdir(join(dir, "data"), { recursive: true });
+      await writeFile(join(dir, "plugin.yaml"), JSON.stringify({
+        id: id.split("/").at(-1), name: id, description: "fixture", version: "1.0.0",
+      }));
+      await writeFile(join(dir, "index.ts"), `import { appendFileSync } from "node:fs";
+        export async function apply(ctx) { ${body} }`);
+      return dir;
+    }
+    await plugin("tray", 'await ctx.plugin({ id: "archiver" });');
+    await plugin("tray/archiver", "");
+    const item = await plugin("tray/item", `
+      const save = value => appendFileSync(new URL("./data/writes", import.meta.url), value + "\\n");
+      ctx.web.api("/plugins/tray/item/save", async (req, res) => {
+        let body = "";
+        for await (const chunk of req) body += chunk;
+        save("http:" + body); res.end("saved");
+      });
+      ctx.tools.register({ name: "item_save", description: "fixture", danger: "safe",
+        schema: { type: "object", properties: { value: { type: "string" } } },
+        async run({ value }) { save("tool:" + value); return "saved"; } });
+    `);
+    host = await boot(root);
+    const { runtime, tools, web } = host;
+    const url = `http://127.0.0.1:${web.server.address().port}`;
+    const login = await fetch(url + "/api/login", { method: "POST", body: "{}" });
+    const cookie = login.headers.get("set-cookie")!.split(";")[0];
+    await login.text();
+    async function save(value: string) {
+      const response = await fetch(url + "/plugins/tray/item/save", {
+        method: "POST", headers: { cookie }, body: value, signal: AbortSignal.timeout(10000),
+      });
+      await response.text();
+      const tool = await tools.call("item_save", { value }, { permission: "full" });
+      return [response.ok, tool.ok];
+    }
+    assert.deepEqual(await save("before"), [true, true]);
+    const parent = runtime.records.get("tray"), child = runtime.records.get("tray/item");
+    const archiver = runtime.records.get("tray/archiver").execution;
+    // Hold the first cleanup open without racing a timer or delaying the requests.
+    let entered!: () => void, release!: () => void;
+    const cleaning = new Promise<void>(resolve => { entered = resolve; });
+    const drained = new Promise<void>(resolve => { release = resolve; });
+    const close = archiver.close.bind(archiver);
+    t.mock.method(archiver, "close", async () => { entered(); await drained; await close(); });
+    const change = runtime.action("tray", action);
+    try {
+      await Promise.race([cleaning, change.then(() => assert.fail("expected sibling cleanup"))]);
+      assert.ok(parent.controller.signal.aborted);
+      assert.deepEqual(await save("during"), [false, false]);
+      assert.ok(child.controller.signal.aborted);
+      await plugin("tray/late", "");
+      assert.equal((await runtime.loadPath("tray/late")).status, "blocked");
+    } finally {
+      release();
+      await change;
+    }
+    const reload = action === "reload";
+    assert.deepEqual(await save("after"), [reload, reload]);
+    assert.equal(runtime.records.get("tray/late").status, reload ? "active" : "blocked");
+    if (reload) assert.notEqual(runtime.records.get("tray/item").execution, child.execution);
+    assert.deepEqual((await readFile(join(item, "data/writes"), "utf8")).trim().split("\n"),
+      ["http:before", "tool:before", ...(reload ? ["http:after", "tool:after"] : [])]);
+  });
+}
+
+test("child stops detach from the parent and ancestor cancellation reaches only its current subtree", async t => {
+  const root = await temporaryDirectory("whale-subtree-");
+  const runtime = new Runtime(root, { info() {}, warn() {}, error() {} } as any);
+  t.after(() => runtime.bus.stop());
+  await runtime.bus.start();
+  const load = (id: string, parent?: any) => runtime.load(id, { name: id }, () => {}, parent);
+  const parent = await load("parent"), unrelated = await load("unrelated");
+  const first = await load("parent/first", parent);
+  const listeners = () => getEventListeners(parent.controller.signal, "abort").length;
+  const initial = listeners();
+  for (let i = 0; i < 12; i++) {
+    const child = await load("parent/item", parent);
+    assert.equal(child.status, "active");
+    await runtime.stop(child.id);
+    assert.equal(listeners(), initial);
+    assert.equal(first.controller.signal.aborted, false);
+    assert.equal(parent.controller.signal.aborted, false);
+  }
+  const child = await load("parent/item", parent);
+  const leaf = await load("parent/item/leaf", child);
+  const stopping = runtime.stop(parent.id);
+  try {
+    assert.ok(leaf.controller.signal.aborted);
+    assert.equal(unrelated.controller.signal.aborted, false);
+  } finally { await stopping; }
+  assert.equal(leaf.status, "blocked");
+  assert.equal(unrelated.status, "active");
 });
 
 test("dependency shutdown does not become a user opt-out and recovery skips explicitly disabled consumers", async (t) => {
