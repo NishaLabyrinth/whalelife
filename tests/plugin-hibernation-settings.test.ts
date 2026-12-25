@@ -16,6 +16,11 @@ const defaults = { enabled: false, idleMinutes: 5, alwaysOn: [], idleMinutesByPl
 const custom: HibernationSettings = { enabled: true, idleMinutes: 1, alwaysOn: ["test/child"],
   idleMinutesByPlugin: { test: { mode: "plugin" }, "test/child": { mode: "custom", idleMinutes: 30 } } };
 const timeouts = { startupTimeoutMs: 5000, callTimeoutMs: 20000, callTimeouts: { test: 1500 } };
+// 磁盘上 hibernation 只放旧版认识的三个键，单插件闲置时间与它平级（version 回退时旧版才能启动）。
+const stored = (s: HibernationSettings) => ({
+  hibernation: { enabled: s.enabled, idleMinutes: s.idleMinutes, alwaysOn: [...s.alwaysOn] },
+  ...(Object.keys(s.idleMinutesByPlugin).length ? { idleMinutesByPlugin: s.idleMinutesByPlugin } : {}),
+});
 
 async function fixture(plugin_runtime?: object) {
   const root = await temporaryDirectory("whale-hibernation-settings-");
@@ -43,7 +48,7 @@ test("旧配置读取默认关闭且不落盘，休眠和超时设置共用版�
     assert.deepEqual(initial, defaults);
     assert.equal(await readFile(file, "utf8"), raw);
     const saved = await modelConfig.setPluginHibernationSettings(revision, custom);
-    assert.deepEqual(config.plugin_runtime, { ...runtime, hibernation: custom });
+    assert.deepEqual(config.plugin_runtime, { ...runtime, ...stored(custom) });
     assert.deepEqual(await disk(), { ...JSON.parse(raw), plugin_runtime: config.plugin_runtime });
     await assert.rejects(modelConfig.setPluginRuntimeSettings(revision, { callTimeoutMs: 1234 }), { status: 409 });
     const updated = await modelConfig.setPluginRuntimeSettings(saved.revision, { callTimeoutMs: 1234 });
@@ -104,7 +109,7 @@ test("控制台读最新内存和休眠状态，保存只热应用一次，保�
   assert.equal(saved.status, 200);
   assert.notEqual(saved.value.revision, value.revision);
   assert.deepEqual(saved.value, { revision: saved.value.revision, ...retained, plugins });
-  assert.deepEqual((await disk()).plugin_runtime, { ...timeouts, hibernation: retained });
+  assert.deepEqual((await disk()).plugin_runtime, { ...timeouts, ...stored(retained) });
   assert.equal((await request({ revision: value.revision, ...defaults })).status, 409);
   const removed = { ...defaults, idleMinutes: 1440 };
   const disabled = await request({ revision: saved.value.revision, ...removed });
@@ -112,7 +117,7 @@ test("控制台读最新内存和休眠状态，保存只热应用一次，保�
   assert.equal((await request({ revision: disabled.value.revision, ...original })).status, 404);
   assert.deepEqual(applied, [retained, removed]);
   assert.deepEqual(actions, []);
-  assert.deepEqual((await disk()).plugin_runtime, { ...timeouts, hibernation: removed });
+  assert.deepEqual((await disk()).plugin_runtime, { ...timeouts, ...stored(removed) });
 });
 
 test("无效、越界、内置及未安装的常驻选择不保存也不应用，同版本竞争只成功一次", async (t) => {
@@ -137,7 +142,7 @@ test("无效、越界、内置及未安装的常驻选择不保存也不应用�
   assert.equal(applied.length, 0);
   const results = await Promise.all([request(valid), request({ ...valid, idleMinutes: 10 })]);
   assert.deepEqual(results.map(r => r.status).sort(), [200, 409]);
-  assert.deepEqual(applied, [(await disk()).plugin_runtime.hibernation]);
+  assert.deepEqual(applied, [custom]);
 });
 
 test("保存失败不热应用，热应用返回前不确认成功，后续窗口可按新版本继续保存", { timeout: 10000 }, async (t) => {
@@ -167,12 +172,12 @@ test("保存失败不热应用，热应用返回前不确认成功，后续窗�
   const second = request({ revision: current.value.revision, ...defaults });
   try {
     assert.notEqual(current.value.revision, revision);
-    assert.deepEqual((await disk()).plugin_runtime.hibernation, custom);
+    assert.deepEqual((await disk()).plugin_runtime, { ...timeouts, ...stored(custom) });
   } finally { release(); }
   assert.equal((await first).value.plugins[0].state, "sleeping");
   assert.equal((await second).status, 200);
   assert.deepEqual(applied, [custom, defaults]);
-  assert.deepEqual((await disk()).plugin_runtime.hibernation, defaults);
+  assert.deepEqual((await disk()).plugin_runtime, { ...timeouts, ...stored(defaults) });
 });
 
 test("单插件闲置时间三档：保存读回、旧页面不带该项也收、自定义分钟要校验", async (t) => {
@@ -187,8 +192,9 @@ test("单插件闲置时间三档：保存读回、旧页面不带该项也收�
     idleMinutesByPlugin: { test: { mode: "custom", idleMinutes: 30 }, "test/child": { mode: "plugin" } } });
   assert.equal(next.status, 200);
   assert.deepEqual(next.value.idleMinutesByPlugin, { test: { mode: "custom", idleMinutes: 30 }, "test/child": { mode: "plugin" } });
-  assert.deepEqual((await disk()).plugin_runtime.hibernation.idleMinutesByPlugin,
+  assert.deepEqual((await disk()).plugin_runtime.idleMinutesByPlugin,
     { test: { mode: "custom", idleMinutes: 30 }, "test/child": { mode: "plugin" } });
+  assert.deepEqual((await disk()).plugin_runtime.hibernation, { enabled: true, idleMinutes: 5, alwaysOn: [] });
   assert.deepEqual(applied.at(-1)!.idleMinutesByPlugin, next.value.idleMinutesByPlugin);
   // 旧页面在已有覆盖时保存：沿用现存的覆盖，不被清空
   const legacy2 = await request({ revision: next.value.revision, enabled: true, idleMinutes: 5, alwaysOn: [] });

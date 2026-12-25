@@ -48,7 +48,7 @@ function idleControls(id, plugin, data) {
     `<option value="custom"${mode === "custom" ? " selected" : ""}>自定义</option>`,
   ];
   const shown = mode === "custom" ? setting.idleMinutes : mode === "plugin" && pluginDefault !== null ? pluginDefault : data.idleMinutes;
-  return `<span class="hibernation-idle"><select name="idleMode:${e(id)}" data-hibernation-mode="${e(id)}" aria-label="闲置时间">${options.join("")}</select>
+  return `<span class="hibernation-idle"><select name="idleMode:${e(id)}" data-hibernation-mode="${e(id)}" data-hibernation-default="${pluginDefault ?? ""}" aria-label="闲置时间">${options.join("")}</select>
     <span class="hibernation-minutes"><input type="number" min="1" max="1440" step="1" name="idleMinutesFor:${e(id)}" value="${e(shown)}" aria-label="自定义闲置分钟" title="自定义闲置分钟（1–1440）"${mode === "custom" ? "" : " disabled"}><span class="hibernation-unit">分</span></span></span>`;
 }
 
@@ -56,11 +56,23 @@ function bindIdleModes(app) {
   const root = app.content.ownerDocument?.getElementById?.("plugin-hibernation-options");
   const selects = root?.querySelectorAll?.("select[data-hibernation-mode]");
   if (!selects?.length) return;
+  const global = root.querySelector?.("input[name=idleMinutes]");
+  const field = select => root.querySelector(`input[name="idleMinutesFor:${select.dataset.hibernationMode}"]`);
   const sync = select => {
-    const input = root.querySelector(`input[name="idleMinutesFor:${select.dataset.hibernationMode}"]`);
-    if (input) input.disabled = select.value !== "custom";
+    const input = field(select);
+    if (!input) return;
+    input.disabled = select.value !== "custom";
+    // 非自定义时，数字框显示这一档实际会用到的分钟：出厂默认取插件声明值，跟随全局取全局框当前值。
+    if (select.value === "plugin") input.value = select.dataset.hibernationDefault ?? "";
+    else if (select.value === "global") input.value = global?.value ?? "";
   };
   for (const select of selects) select.addEventListener("change", () => sync(select));
+  global?.addEventListener?.("input", () => {
+    for (const select of selects) if (select.value === "global") {
+      const input = field(select);
+      if (input) input.value = global.value;
+    }
+  });
 }
 
 // 搜索框：按插件名或 id 过滤候选行；被隐藏的行不卸载控件，表单里已填的内容照旧留用。
@@ -86,6 +98,12 @@ function bindFilter(app) {
     if (noMatch) noMatch.hidden = !(q && shown === 0);
   };
   search.addEventListener("input", apply);
+  // 搜索框在表单里，回车默认会提交整张表单；这里只当作确认筛选。
+  search.addEventListener("keydown", event => {
+    if (event.key !== "Enter") return;
+    event.preventDefault();
+    apply();
+  });
 }
 
 function settingsBody(data, names) {
@@ -120,6 +138,19 @@ function settingsBody(data, names) {
 function openSettings(app, button, data) {
   const names = new Map(extensionPlugins(app.state.status).map(p => [p.id, p.name]));
   const editable = new Set(data.plugins.filter(p => p.eligible).map(p => p.id));
+  const optionsRoot = () => app.content.ownerDocument?.getElementById?.("plugin-hibernation-options");
+  // 校验失败的那一行可能被搜索框藏起来了：清掉筛选并聚焦，用户才看得到要改哪一格。
+  const revealRow = id => {
+    const root = optionsRoot();
+    const search = root?.querySelector?.("#plugin-hibernation-search");
+    if (search && search.value) {
+      search.value = "";
+      search.dispatchEvent?.(new Event("input", { bubbles: true }));
+    }
+    const input = root?.querySelector?.(`input[name="idleMinutesFor:${id}"]`);
+    input?.focus?.();
+    input?.select?.();
+  };
   app.dialog("插件休眠", settingsBody(data, names), async form => {
     const idleMinutes = Number(form.get("idleMinutes"));
     if (!Number.isInteger(idleMinutes) || idleMinutes < 1 || idleMinutes > 1440)
@@ -133,9 +164,12 @@ function openSettings(app, button, data) {
       const mode = String(form.get(`idleMode:${id}`) || "global");
       if (mode === "plugin") idleMinutesByPlugin[id] = { mode: "plugin" };
       else if (mode === "custom") {
-        const minutes = Number(form.get(`idleMinutesFor:${id}`));
-        if (!Number.isInteger(minutes) || minutes < 1 || minutes > 1440)
-          throw Error(`「${id}」的自定义闲置分钟须为 1–1440 之间的整数。`);
+        const raw = form.get(`idleMinutesFor:${id}`);
+        const minutes = typeof raw === "string" && raw.trim() !== "" ? Number(raw) : NaN;
+        if (!Number.isInteger(minutes) || minutes < 1 || minutes > 1440) {
+          revealRow(id);
+          throw Error(`「${names.get(id) || id}」的自定义闲置分钟须为 1–1440 之间的整数。`);
+        }
         idleMinutesByPlugin[id] = { mode: "custom", idleMinutes: minutes };
       }
     }
@@ -150,6 +184,9 @@ function openSettings(app, button, data) {
       options.disabled = false;
     }
   });
+  // 浏览器原生校验遇到被搜索隐藏的无效控件时只写一行控制台、点了保存没反应；改由提交回调统一校验并提示。
+  const dialogForm = app.content.ownerDocument?.getElementById?.("dialog-form");
+  if (dialogForm) dialogForm.noValidate = true;
   bindIdleModes(app);
   bindFilter(app);
 }

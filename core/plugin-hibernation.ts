@@ -53,13 +53,40 @@ export function normalizeHibernation(value: unknown = {}): HibernationSettings {
     throw Error("插件休眠配置无效");
   const { enabled = false, idleMinutes = 5, alwaysOn = [], idleMinutesByPlugin = {} } = value as Partial<HibernationSettings>;
   if (typeof enabled !== "boolean" || !Number.isSafeInteger(idleMinutes) || idleMinutes < 1 || idleMinutes > 1440 ||
-      !Array.isArray(alwaysOn) || !alwaysOn.every(validPluginId) || new Set(alwaysOn).size !== alwaysOn.length ||
-      !idleMinutesByPlugin || typeof idleMinutesByPlugin !== "object" || Array.isArray(idleMinutesByPlugin) ||
-      Object.keys(idleMinutesByPlugin).some(key => !validPluginId(key)))
+      !Array.isArray(alwaysOn) || !alwaysOn.every(validPluginId) || new Set(alwaysOn).size !== alwaysOn.length)
     throw Error("插件休眠设置无效，请检查开关、空闲分钟数（1–1440）和常驻插件列表");
+  return { enabled, idleMinutes, alwaysOn: [...alwaysOn], idleMinutesByPlugin: normalizeIdleOverrides(idleMinutesByPlugin) };
+}
+
+/** 单插件闲置时间表（磁盘上的 plugin_runtime.idleMinutesByPlugin）：缺省为空表。 */
+export function normalizeIdleOverrides(value: unknown): Record<string, PluginIdleMode> {
+  if (value === undefined) return {};
+  if (!value || typeof value !== "object" || Array.isArray(value))
+    throw Error("插件休眠设置无效：单插件闲置时间格式不对");
   const overrides: Record<string, PluginIdleMode> = {};
-  for (const [id, setting] of Object.entries(idleMinutesByPlugin)) overrides[id] = normalizeIdleMode(setting);
-  return { enabled, idleMinutes, alwaysOn: [...alwaysOn], idleMinutesByPlugin: overrides };
+  for (const [id, setting] of Object.entries(value)) {
+    if (!validPluginId(id)) throw Error("插件休眠设置无效：单插件闲置时间格式不对");
+    overrides[id] = normalizeIdleMode(setting);
+  }
+  return overrides;
+}
+
+/**
+ * 磁盘上的 plugin_runtime 读成完整设置。旧版（v0.1.34）严格检查 hibernation 的键，
+ * 所以单插件闲置时间与 hibernation 平级存放：hibernation 里只有它认识的三个键。
+ */
+export function hibernationFromRuntime(runtime: unknown): HibernationSettings {
+  const bag = runtime && typeof runtime === "object" && !Array.isArray(runtime) ? runtime as Record<string, unknown> : {};
+  return { ...normalizeHibernation(bag.hibernation), idleMinutesByPlugin: normalizeIdleOverrides(bag.idleMinutesByPlugin) };
+}
+
+/** 写回磁盘用的形状：hibernation 只放旧版认识的三个键；没有单插件偏好时不写 idleMinutesByPlugin。 */
+export function hibernationToRuntime(settings: HibernationSettings) {
+  const hibernation = { enabled: settings.enabled, idleMinutes: settings.idleMinutes, alwaysOn: [...settings.alwaysOn] };
+  const overrides = settings.idleMinutesByPlugin ?? {};
+  return Object.keys(overrides).length
+    ? { hibernation, idleMinutesByPlugin: overrides }
+    : { hibernation };
 }
 
 /** 该插件实际生效的闲置分钟：自定义 > 出厂默认 > 全局。 */

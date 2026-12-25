@@ -15,7 +15,7 @@ import { PluginState, validPluginId } from "./plugin-state.ts";
 import { PackageProgress } from "./package-progress.ts";
 import { PluginEvents } from "./plugin-events.ts";
 import { PluginProcess, pluginRuntimeOptions, type PluginRuntimeOptions } from "./plugin-process.ts";
-import { PluginHibernation, PluginWakeQueue, normalizeHibernation, effectiveIdleMinutes, pluginHibernationDeclaration, type HibernationSettings } from "./plugin-hibernation.ts";
+import { PluginHibernation, PluginWakeQueue, normalizeHibernation, hibernationFromRuntime, effectiveIdleMinutes, pluginHibernationDeclaration, type HibernationSettings } from "./plugin-hibernation.ts";
 import { assertPluginCompatibility, PLUGIN_API_VERSION } from "./plugin-compatibility.ts";
 import { OptionalServices } from "./optional-services.ts";
 import { PersonaTransferRegistry } from "./persona-transfer.ts";
@@ -64,7 +64,7 @@ export class Runtime {
     this.root = root;
     this.logger = logger;
     this.processOptions = pluginRuntimeOptions(options);
-    this.hibernation = normalizeHibernation(options.hibernation);
+    this.hibernation = hibernationFromRuntime(options);
     this.optionalServices = new OptionalServices((record, name) => {
       let at = record;
       while (at && !at.local?.has(name)) at = at.parent;
