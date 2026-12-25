@@ -619,3 +619,42 @@ test("关闭直连回退没保存成功时，报错说明只是当前运行中�
   assert.match(laterBad.error, /代理设置未生效/);
   assert.doesNotMatch(laterBad.error, /临时关闭/);
 });
+
+
+test("下载源写错或地址过长导致整份设置存不了时，也先把运行中的直连回退停掉并说清", async t => {
+  const root = await temporaryDirectory("whale-direct-fallback-other-400-");
+  const envNames = ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"];
+  const savedEnv = new Map(envNames.map(name => [name, process.env[name]]));
+  for (const name of envNames) delete process.env[name];
+  let app: any;
+  t.after(async () => {
+    for (const [name, value] of savedEnv) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+    await app?.close();
+    configureNetworkProxy(undefined, {});
+    configureDownloadSources({ download_mode: "github" });
+  });
+  const setup = await bootWithNetwork(root, { enabled: true, url: "http://127.0.0.1:9", download_mode: "github", direct_fallback: true });
+  app = setup.app;
+  const { network } = setup;
+  const first = await network();
+  assert.equal(first.effective.directFallback, true);
+
+  // 下载源写错（自定义却没填镜像地址）：整份设置存不进去，回退也得先停并说明只是临时关闭。
+  const badDownload = await network({ revision: first.revision, direct_fallback: false, download_mode: "custom", mirror_url: "" }, 400);
+  assert.match(badDownload.error, /自定义镜像地址/);
+  assert.match(badDownload.error, /直连回退已关闭/);
+  assert.match(badDownload.error, /本次设置未保存。直连回退仅在当前运行中临时关闭/);
+  const after = await network();
+  assert.equal(after.settings.direct_fallback, true);
+  assert.equal(after.effective.directFallback, false);
+
+  // 地址过长（另一个提前返回的 400）也一样。
+  const tooLong = await network({ revision: after.revision, direct_fallback: false, url: "http://127.0.0.1/" + "a".repeat(520) }, 400);
+  assert.match(tooLong.error, /过长/);
+  assert.match(tooLong.error, /直连回退已关闭/);
+  assert.match(tooLong.error, /本次设置未保存/);
+  assert.equal((await network()).settings.direct_fallback, true);
+});
