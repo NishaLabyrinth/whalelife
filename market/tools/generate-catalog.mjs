@@ -60,6 +60,8 @@ const readme = [
     "| `platform`、`arch` | 适用系统和架构，使用 Node.js 的标识。 |",
     "| `dependencies` | 按依赖插件 ID 登记版本。官方子插件对父插件登记最低兼容版本，其他依赖登记实测的精确版本。 |",
     "| `sourceCommit`、`sha256` | 公开源码提交和对应安装包的 SHA-256。已有发布资产可另附 `assetUrl`。 |",
+    "| `mutableJson` | 官方和社区发行记录可选填[随包配置路径](community-packages.md#随包配置)。只有新旧包均已登记的同路径 JSON 才参与合并。 |",
+    "| `runtimePaths` | 官方和社区发行记录可选填[运行数据路径](community-packages.md#运行数据路径)，保留插件在标准目录以外生成的资料。 |",
     "| `delivery`、`recognitionOnly` | 本机构建见 `local-build`；`recognitionOnly` 条目以历史程序清单的 SHA-256 识别手装版本。 |",
     "| `fileCount`、`sizeBytes` | 发行文件数与安装包或历史清单的字节数。 |",
     "| `verification` | 构建、校验方法与验收范围。 |",

@@ -473,9 +473,29 @@ test("disabled automatic diary rejects overflow without deleting history or chan
   assert.equal(await f.memory.currentSession(), "one");
 });
 
-for (const cached of [false, true]) test(`diary triggers by occupation and stays in context after automatic generation is disabled (${cached ? "cached" : "single-system"} layout)`, async t => {
-  const f = await fixture(t, true, 10000, cached);
+// The 12 seed messages are one second apart. A minute label can fall outside
+// the range, on the last reply, or inside the first batch already summarized.
+const diaryScenarios = [
+  { second: 20, limit: 10000 },
+  { second: 49, limit: 10000 },
+  { second: 55, limit: 10000 },
+  // Give both layouts room for an uncovered exchange even with the extra label.
+  { second: 49, limit: 11000, requireTail: true },
+];
+for (const cached of [false, true]) {
+  const layout = cached ? "cached" : "single-system";
+  for (const scenario of diaryScenarios) {
+    test(`diary triggers by occupation and stays in context after automatic generation is disabled (${layout} layout, second ${scenario.second}, limit ${scenario.limit})`,
+      t => checkDiaryContext(t, cached, scenario));
+  }
+}
+
+async function checkDiaryContext(t: TestContext, cached: boolean, { second, limit, requireTail }: typeof diaryScenarios[number]) {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse(`2026-12-22T14:18:${second}.700Z`) });
+  const f = await fixture(t, true, limit, cached);
   await f.seed(12);
+  const original = await f.memory.readSession("one");
+  assert.equal(original.length, 12);
   await f.sessions.chat("one", "继续", () => {});
   await f.sessions.diaries.wait("one");
   const generations = f.calls.filter(c => c.max_tokens).length;
@@ -483,7 +503,19 @@ for (const cached of [false, true]) test(`diary triggers by occupation and stays
   const state = await f.engine.state("one");
   assert.equal(state.diaries?.length, generations);
   assert.equal(state.diary_job, undefined);
-  const original = await f.memory.readSession("one"), ids = new Set(state.diaries!.flatMap(entry => entry.source_ids));
+  const covered = state.diaries!.flatMap(entry => entry.source_ids);
+  assert.ok(covered.length > 0 && covered.length % 2 === 0);
+  assert.deepEqual(covered, original.slice(0, covered.length).map(row => row.id));
+  const checkHistory = (prompt: string) => {
+    for (const [index, row] of original.entries()) {
+      assert.equal(prompt.split(row.text).length - 1, index < covered.length ? 0 : 1,
+        `original ${index} must appear exactly once unless covered by a diary`);
+    }
+    if (requireTail) {
+      assert.ok(covered.length < original.length);
+      assert.match(prompt, /原文编号11/);
+    }
+  };
   await f.sessions.chat("one", "写好后再聊", () => {});
   const messages = f.calls.findLast(c => !c.max_tokens).messages;
   const chat = JSON.stringify(messages);
@@ -495,8 +527,7 @@ for (const cached of [false, true]) test(`diary triggers by occupation and stays
     assert.doesNotMatch(messages[0].content, /【主干时间】|【长期日记/);
   }
   assert.match(chat, /长期日记/);
-  for (const row of original.filter(r => ids.has(r.id))) assert.ok(!chat.includes(row.text), "covered text is replaced, not duplicated");
-  assert.match(chat, /原文编号11/);
+  checkHistory(chat);
   const firstDiary = structuredClone(state.diaries![0]);
   f.config.channels.web.persona = "two";
   await f.sessions.chat("one", "换人格继续", () => {});
@@ -507,18 +538,19 @@ for (const cached of [false, true]) test(`diary triggers by occupation and stays
   const disabled = await f.sessions.contextStatus("one");
   assert.equal(disabled.diary.enabled, false);
   assert.ok(disabled.context_estimate.percent! >= 80, "the next turn would be eligible for automatic generation if enabled");
-  assert.equal(disabled.diary.count, generations); assert.equal(disabled.diary.covered_messages, ids.size);
+  assert.equal(disabled.diary.count, generations); assert.equal(disabled.diary.covered_messages, covered.length);
   await f.sessions.chat("one", "关闭自动生成后继续", () => {});
-  assert.match(JSON.stringify(f.calls.at(-1).messages), /【长期日记/);
-  for (const row of original.filter(r => ids.has(r.id)))
-    assert.ok(!JSON.stringify(f.calls.at(-1).messages).includes(row.text), "switching off cannot restore already covered raw history");
+  const afterDisable = JSON.stringify(f.calls.at(-1).messages);
+  assert.match(afterDisable, /【长期日记/);
+  checkHistory(afterDisable);
+  assert.deepEqual((await f.memory.readSession("one")).slice(0, original.length), original);
   assert.equal(f.calls.filter(c => c.max_tokens).length, generations);
   assert.deepEqual((await f.engine.state("one")).diaries![0], firstDiary);
   await assert.rejects(f.sessions.retryDiary("one"), /先启用/);
   await f.sessions.updateContext("one", { ...(await f.sessions.contextStatus("one")).policy, history_enabled: false });
   const hidden = await f.sessions.contextStatus("one");
   assert.equal(hidden.diary.count, 0); assert.equal(hidden.diary.covered_messages, 0);
-});
+}
 
 test("failed diary pauses across subsequent chats and resumes only explicitly, with source retained", async t => {
   const f = await fixture(t, true, 15000);

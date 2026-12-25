@@ -57,7 +57,7 @@ function versionLine(state, entry, official, plan, update) {
 }
 
 function updateButton(state, entry, update) {
-  const label = state.pluginUpdatePreview === entry.id ? "核对中…" : state.officialBusy === entry.id ? "更新中…" : "更新到 v" + update.latestVersion;
+  const label = state.pluginUpdatePreview === entry.id ? "核对中…" : state.officialBusy === entry.id && state.packageProgress?.action === "update" ? "更新中…" : "更新到 v" + update.latestVersion;
   return `<button type="button" class="btn small tonal" data-plugin-update="${e(entry.id)}" data-source="${e(update.source)}" data-version="${e(update.latestVersion)}" aria-label="${e(entry.name + " · " + label)}"${state.officialBusy || state.pluginUpdatePreview ? " disabled" : ""}>${e(label)}</button>`;
 }
 
@@ -65,7 +65,9 @@ function card(state, entry, official) {
   const plan = localPlan(state, entry, official);
   const update = storeUpdate(state, entry, official ? "official" : "community");
   const installed = (official ? plan?.installed : plan?.action === "installed") || !!update;
-  const status = installed ? icon("check") + "已安装" : plan?.action === "install" ? "可安装" : "";
+  const active = state.packageProgress?.id === entry.id && state.packageProgress.action;
+  const status = active ? ({ install: "安装中", update: "更新中", uninstall: "卸载中" })[active] || "处理中"
+    : installed ? icon("check") + "已安装" : plan?.action === "install" ? "可安装" : "";
   return `<div class="store-card"><button type="button" class="store-card-link" data-store-entry="${e(entry.id)}">
     ${art(entry, official)}<span class="store-card-body"><span class="store-card-line">
     <span class="store-name-line"><strong>${e(entry.name)}</strong>${official ? officialBadge : ""}${updateBadge(update)}</span>
@@ -150,7 +152,7 @@ function communityAction(state, entry, plan) {
 }
 
 async function readCommunityPlans(app) {
-  if (app.communityRead || app.state.officialBusy) return;
+  if (app.communityRead) return;
   const read = api("/api/community-plugins");
   app.communityRead = read;
   const notify = () => app.content.ownerDocument.getElementById("plugin-store")?.dispatchEvent(new Event("community-plans"));
@@ -201,6 +203,7 @@ export function renderStore(app) {
       <label class="store-search">${icon("search")}<input type="search" data-store-search aria-label="搜索插件" placeholder="搜索插件" value="${e(state.storeSearch || "")}"></label>
       <label class="store-sort"${hideSort ? " hidden" : ""}>社区排序
       <select data-store-sort><option value="stars">GitHub 星标</option><option value="date"${state.storeSort === "date" ? " selected" : ""}>最近收录</option></select></label></div>`}
+    <div data-package-progress hidden></div>
     ${state.storeDetail ? "" : checkPluginsStatus(state)}
     <div data-official-read-status role="status">${state.officialReadError ? e(state.officialReadError) + ' <button class="btn small" type="button" data-official-retry>重试</button>' : ""}</div>
     <div class="store-scroll${state.storeDetail ? " store-detail" : ""}" data-store-scroll>
@@ -350,7 +353,7 @@ export function bindStore(app, container = app.content, opening = true) {
   };
   bindOfficialActions(app, root, opening);
   bindPluginUpdateCheck(app, root);
-  if (opening && state.communityPlugins) {
+  if (opening && state.communityPlugins && !state.officialBusy) {
     state.communityPlugins = null;
     paint();
   }

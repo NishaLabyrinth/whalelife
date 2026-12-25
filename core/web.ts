@@ -29,6 +29,7 @@ import { CacheDiagnostics } from "./cache-diagnostics.ts";
 import { ConsoleAccess } from "./console-access.ts";
 import { configureNetworkProxy, networkFetch, networkProxyNeedsApply, normalizeProxyURL, proxyAddressError, setRunningDirectFallback, summary as networkProxySummary, testProxyConnection, validateNetworkProxy } from "./network-proxy.ts";
 import { configureDownloadSources, normalizeDownloadSettings } from "./download-sources.ts";
+import { callTimeoutBounds, defaultCallTimeoutMs, validCallTimeout, validCallTimeoutId } from "./plugin-process.ts";
 import { marketAsset, marketMetadata } from "./market-download.ts";
 
 const marketFiles = new Map([
@@ -62,8 +63,14 @@ export async function startWeb(config: any, services: any, runtime: any) {
   const resetTransfers = () => { transferTabs.clear(); transfers.reset(); };
   const routes = new PluginWebRegistry();
   const official = new OfficialPlugins(runtime);
+  // Only wrap direct reads. Package plans and lists already acquire their own
+  // read access, and must not nest it when a commit is waiting for readers.
+  const pluginView = <T>(read: () => Promise<T>): Promise<T> =>
+    runtime.managePackages ? runtime.managePackages(read, "read") : read();
   const cacheDiagnostics = new CacheDiagnostics(services.modelConfig, services.executionArchive?.root);
   const lifetime = new AbortController();
+  // 等上一笔运行设置完成热应用或重载，再处理下一笔，避免在进程切换时跳过新值。
+  let runtimeWrites = Promise.resolve();
   let lastCommunityReviews: ReviewedCommunityEntry[] | undefined;
   // 本轮输入信箱：本轮还在跑时网页端可以往里塞话，等下一次请求模型前生效。
   // 按「轮」存，不按会话：两个窗口同时跑同一会话时，A 的补充不会落进 B 的回合。
@@ -177,6 +184,7 @@ export async function startWeb(config: any, services: any, runtime: any) {
     "models.js",
     "views.js",
     "official-plugins.js",
+    "package-progress.js",
     "community-icons.js",
     "plugin-store.js",
     "marketplace.js",
@@ -184,6 +192,8 @@ export async function startWeb(config: any, services: any, runtime: any) {
     "host-updates.js",
     "console-access.js",
     "network-settings.js",
+    "plugin-timeouts.js",
+    "plugin-hibernation.js",
     "personas.js",
     "persona-transfer.js",
     "memory.js",
@@ -304,8 +314,10 @@ export async function startWeb(config: any, services: any, runtime: any) {
         return send(200, { ok: true });
       }
       if (!authorized(req)) return send(401, { error: "请先登录" });
+      if (pathname === "/api/plugin-packages/progress" && req.method === "GET")
+        return send(200, runtime.packageProgress.snapshot());
       if (marketplace && pathname === "/api/marketplace" && req.method === "GET")
-        return send(200, await marketplace.view());
+        return send(200, await pluginView(() => marketplace.view()));
       if (marketplace && req.method === "POST" &&
           (pathname === "/api/marketplace/settings" || pathname === "/api/marketplace/decide")) {
         const { origin, referer } = req.headers;
@@ -321,7 +333,7 @@ export async function startWeb(config: any, services: any, runtime: any) {
         const valid = () => transferTabs.get(tab) === session && authorized(req) && access.allows(req);
         if (pathname.endsWith("/settings")) await marketplace.configure(input, valid);
         else await marketplace.decide(input, valid);
-        return send(200, await marketplace.view());
+        return send(200, await pluginView(() => marketplace.view()));
       }
       if (pathname === "/api/persona/transfer" && req.method === "POST") {
         const { origin, referer } = req.headers;
@@ -427,6 +439,98 @@ export async function startWeb(config: any, services: any, runtime: any) {
           : undefined;
         return send(200, await testProxyConnection("https://github.com", 15_000, candidate));
       }
+      if (pathname === "/api/plugin-hibernation" && (req.method === "GET" || req.method === "POST")) {
+        const current = services.modelConfig.pluginHibernationSettings();
+        const view = (value: typeof current) => ({ ...value, plugins: runtime.hibernationSnapshot() });
+        if (req.method === "GET") return send(200, await pluginView(async () => view(current)));
+        if (req.headers["content-type"]?.split(";")[0].trim().toLowerCase() !== "application/json")
+          return send(415, { error: "请使用 JSON 提交插件休眠设置。" });
+        const input = await body(req);
+        if (!input || typeof input.revision !== "string" || typeof input.enabled !== "boolean" ||
+            !Number.isSafeInteger(input.idleMinutes) || !Array.isArray(input.alwaysOn) ||
+            !input.alwaysOn.every(validPluginId) || Object.keys(input).length !== 4)
+          return send(400, { error: "插件休眠设置格式无效。" });
+        if (input.revision !== current.revision)
+          return send(409, { error: "插件运行设置已变化，请刷新后重新编辑。" });
+        const write = runtimeWrites.then(async () => {
+          // 已卸载插件的旧选择可保留或移除，不能预先为未安装的插件添加选择。
+          const allowed = new Set(current.alwaysOn);
+          for (const plugin of runtime.list()) if (!plugin.builtin) allowed.add(plugin.id);
+          for (const id of input.alwaysOn) if (!allowed.has(id))
+            return send(404, { error: "找不到已安装的扩展插件：" + id.slice(0, 80) });
+          const { revision, ...settings } = input;
+          const saved = await services.modelConfig.setPluginHibernationSettings(revision, settings);
+          const { enabled, idleMinutes, alwaysOn } = saved;
+          await runtime.setHibernation({ enabled, idleMinutes, alwaysOn });
+          send(200, view(saved));
+        });
+        runtimeWrites = write.catch(() => {});
+        return await write;
+      }
+      if (pathname === "/api/plugin-runtime" && (req.method === "GET" || req.method === "POST")) {
+        const current = services.modelConfig.pluginRuntimeSettings();
+        const view = (value: typeof current) => ({ ...value, defaultCallTimeoutMs, bounds: callTimeoutBounds,
+          activeGlobalMs: runtime.globalCallTimeoutMs ?? current.callTimeoutMs,
+          activeCallTimeouts: runtime?.activeCallTimeouts?.() ?? {} });
+        if (req.method === "GET") return send(200, await pluginView(async () => view(current)));
+        if (req.headers["content-type"]?.split(";")[0].trim().toLowerCase() !== "application/json")
+          return send(415, { error: "请使用 JSON 提交插件运行设置。" });
+        const input = await body(req, 8192);
+        if (!input || typeof input !== "object" || Array.isArray(input))
+          return send(400, { error: "插件运行设置格式无效。" });
+        if (input.revision !== current.revision) return send(409, { error: "插件运行设置已变化，请刷新后重新编辑。" });
+        if (input.reload !== undefined && typeof input.reload !== "boolean")
+          return send(400, { error: "reload 只能是布尔值。" });
+        const patch: { callTimeoutMs?: number; overrides?: Record<string, number | null> } = {};
+        if (input.callTimeoutMs !== undefined) {
+          if (!validCallTimeout(input.callTimeoutMs))
+            return send(400, { error: `调用时长须在 ${callTimeoutBounds.min}–${callTimeoutBounds.max} 毫秒之间。` });
+          patch.callTimeoutMs = input.callTimeoutMs;
+        }
+        if (input.overrides !== undefined) {
+          if (!input.overrides || typeof input.overrides !== "object" || Array.isArray(input.overrides))
+            return send(400, { error: "单个插件的调用时长格式无效。" });
+          const installed = new Set(runtime.list().filter((p: { builtin?: boolean }) => !p.builtin).map((p: { id: string }) => p.id));
+          const overrides: Record<string, number | null> = {};
+          for (const [id, value] of Object.entries(input.overrides)) {
+            if (!validCallTimeoutId(id)) return send(400, { error: "插件 ID 无效：" + id.slice(0, 80) });
+            if (value !== null && !validCallTimeout(value))
+              return send(400, { error: `单个插件的调用时长须在 ${callTimeoutBounds.min}–${callTimeoutBounds.max} 毫秒之间，或留空跟随全局。` });
+            // 已卸载插件遗留的覆盖仍允许删除。
+            if (!installed.has(id) && !(value === null && Object.hasOwn(current.callTimeouts, id)))
+              return send(404, { error: "找不到已安装的扩展插件：" + id.slice(0, 80) });
+            overrides[id] = value as number | null;
+          }
+          if (Object.keys(overrides).length) patch.overrides = overrides;
+        }
+        if (patch.callTimeoutMs === undefined && patch.overrides === undefined)
+          return send(400, { error: "没有要保存的插件运行设置。" });
+        const write = runtimeWrites.then(async () => {
+          const saved = await services.modelConfig.setPluginRuntimeSettings(current.revision, patch);
+          // 单插件覆盖马上交给运行时（对该插件 reload 后生效）；全局值要重启宿主才生效，这里不动。
+          if (patch.overrides !== undefined) runtime?.setPluginCallTimeouts?.(saved.callTimeouts);
+          let reloaded: { id: string; ok: boolean; status?: string; error?: string }[] | undefined;
+          if (input.reload === true && patch.overrides !== undefined && typeof runtime?.action === "function") {
+            const statuses = new Map(runtime.list().map((p: { id: string; status?: string }) => [p.id, p.status]));
+            reloaded = [];
+            for (const id of Object.keys(patch.overrides)) {
+              if (statuses.get(id) !== "active") continue;
+              try {
+                const record = await runtime.action(id, "reload", { onlyIfActive: true });
+                if (!record) continue;
+                const ok = record?.status === "active";
+                reloaded.push({ id, ok, status: record?.status, ...(ok ? {} : { error: String(record?.error ?? "插件未在运行") }) });
+              } catch (error) {
+                reloaded.push({ id, ok: false, error: String((error as Error)?.message ?? error).slice(0, 300) });
+              }
+            }
+            if (!reloaded.length) reloaded = undefined;
+          }
+          return { ...view(saved), ...(reloaded ? { reloaded } : {}) };
+        });
+        runtimeWrites = write.then(() => {}, () => {});
+        return send(200, await write);
+      }
       const icon = /^\/api\/market-icons\/([a-f0-9]{64})\.png$/.exec(pathname);
       if (icon && req.method === "GET") {
         try {
@@ -446,7 +550,7 @@ export async function startWeb(config: any, services: any, runtime: any) {
         }
       }
       if (pathname === "/api/community-plugins/manage" && req.method === "GET") {
-        const { plugins } = await installedCommunityPackages(runtime, lastCommunityReviews);
+        const { plugins } = await pluginView(() => installedCommunityPackages(runtime, lastCommunityReviews));
         return send(200, { plugins });
       }
       if (req.method === "POST" && (pathname === "/api/official-plugins/uninstall/preview" || pathname === "/api/community-plugins/uninstall/preview" ||
@@ -459,7 +563,7 @@ export async function startWeb(config: any, services: any, runtime: any) {
           return send(400, {error:"请先查看插件的卸载计划，再确认卸载。"});
         if (pathname === "/api/official-plugins/uninstall/preview")
           return send(200, await OfficialPlugins.forRemoval(runtime, lastCommunityReviews).uninstallPlan(input.id));
-        const packages = await installedCommunityPackages(runtime, lastCommunityReviews);
+        const packages = await pluginView(() => installedCommunityPackages(runtime, lastCommunityReviews));
         if (!apply) return send(200, await packages.preview(input.id));
         try { return send(200, await packages.apply(input.id, input.planKey)); }
         finally { lastOfficial = undefined; }
@@ -494,7 +598,7 @@ export async function startWeb(config: any, services: any, runtime: any) {
         return send(202, await hostUpdates.apply(input));
       }
       if (pathname === "/api/plugin-updates" && req.method === "GET")
-        return send(200, pluginUpdates.snapshot(runtime.list()));
+        return send(200, await pluginView(async () => pluginUpdates.snapshot(runtime.list())));
       if (pathname === "/api/plugin-updates/check" && req.method === "POST") {
         if (req.headers["content-type"]?.split(";")[0].trim().toLowerCase() !== "application/json")
           return send(415, { error: "请使用 JSON 提交操作。" });
@@ -502,7 +606,7 @@ export async function startWeb(config: any, services: any, runtime: any) {
         let officialUpdates: OfficialPlugins | undefined;
         const reviewed = (registry: Record<string, any>, reviews: ReviewedCommunityEntry[]) =>
           officialUpdates ??= OfficialPlugins.forUpdate(runtime, officialUpdateEntries(registry, undefined, lifetime.signal), reviews);
-        return send(200, await pluginUpdates.list(runtime.list(), (registry, reviews) => registry ? reviewed(registry, reviews).list() : officialList(true),
+        return send(200, await pluginUpdates.list(await pluginView(async () => runtime.list()), (registry, reviews) => registry ? reviewed(registry, reviews).list() : officialList(true),
           (registry, ids, reviews) => reviewed(registry, reviews).compatibleUpdateVersions(ids)));
       }
       if (req.method === "POST" && (pathname === "/api/plugin-updates/preview" || pathname === "/api/plugin-updates/apply")) {
@@ -513,9 +617,12 @@ export async function startWeb(config: any, services: any, runtime: any) {
         const fields = apply ? ["id","source","version","planKey"] : ["id","source","version"];
         if (!input || typeof input !== "object" || Array.isArray(input) || Object.keys(input).some(key => !fields.includes(key)))
           return send(400, {error:"请使用商店提供的更新计划。"});
-        const notice = pluginUpdates.snapshot(runtime.list()).updates.find(row => row.id === input.id &&
+        const installed = await pluginView(async () => runtime.list());
+        const notice = pluginUpdates.snapshot(installed).updates.find(row => row.id === input.id &&
           row.source === input.source && row.latestVersion === input.version);
-        if (!notice) return send(409, {error:"请先手动检查插件更新，再确认当前可用的新版。"});
+        if (!notice) return send(409, apply
+          ? {error:"更新检查结果已变化，请重新打开更新预览并确认。"}
+          : {code:"PLUGIN_UPDATE_CHECK_REQUIRED", error:"更新检查结果已失效，请重新点击更新。"});
         if (apply && (typeof input.planKey !== "string" || !/^[0-9a-f]{64}$/.test(input.planKey)))
           return send(409, {error:"请重新查看更新计划并确认。"});
         // Both preview and confirmation re-read the published approvals. Never accept
@@ -529,7 +636,7 @@ export async function startWeb(config: any, services: any, runtime: any) {
             return send(200, apply ? await packages.applyUpdate({ id:notice.id, version:notice.latestVersion, planKey:input.planKey })
               : await packages.updatePlan(notice.id, notice.latestVersion));
           }
-          const hasChild = runtime.list().some((p: {id: string}) => p.id.startsWith(notice.runtimeId + "/"));
+          const hasChild = installed.some((p: {id: string}) => p.id.startsWith(notice.runtimeId + "/"));
           const reviews = hasChild ? await reviewedPackages().catch(() => []) : [];
           const packages = OfficialPlugins.forUpdate(runtime, await readOfficialUpdateEntries(lifetime.signal), reviews);
           return send(200, apply ? await packages.apply({ action:"update", id:notice.id, version:notice.latestVersion, planKey:input.planKey })
@@ -748,7 +855,7 @@ export async function startWeb(config: any, services: any, runtime: any) {
       if (req.url === "/api/model-config" && req.method === "GET")
         return send(200, services.modelConfig.snapshot());
       if (req.url === "/api/model-config/presets" && req.method === "GET")
-        return send(200, { presets: runtime.listModelPresets() });
+        return send(200, await pluginView(async () => ({ presets: runtime.listModelPresets() })));
       if (req.url === "/api/console/startup" && req.method === "POST") {
         const input = await body(req, 1024);
         return send(200, await services.modelConfig.setOpenBrowserOnStart(input?.openBrowserOnStart));
@@ -851,8 +958,7 @@ export async function startWeb(config: any, services: any, runtime: any) {
             config.channels.web.permission ??
             config.personas?.[config.channels.web.persona]?.permission,
           memory: await memory.status(),
-          plugins: runtime.list(),
-          pluginPages: routes.pages(),
+          ...await pluginView(async () => ({ plugins: runtime.list(), pluginPages: routes.pages() })),
           diagnostics: services.diagnostics?.status(),
         });
       if (req.method === "GET" && memoryUrl.pathname === "/api/media") {

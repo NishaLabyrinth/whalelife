@@ -1227,7 +1227,7 @@ class ConsoleApp {
       error ? 9000 : 4000,
     );
   }
-  dialog(title, body, submit, label = "保存", danger = false) {
+  dialog(title, body, submit, label = "保存", danger = false, backgroundError) {
     if ($("dialog").open) this.closeDialog();
     this.dialogBusy = false;
     $("dialog-content").innerHTML =
@@ -1239,15 +1239,27 @@ class ConsoleApp {
       if (!submit || this.dialogBusy) return;
       const form = event.currentTarget;
       const button = form.querySelector("[type=submit]");
+      if (button.disabled) return;
       const data = new FormData(form);
-      this.dialogBusy = true;
+      // A package transaction belongs to the host. Dismissing its dialog only hides progress.
+      this.dialogBusy = !backgroundError;
       button.disabled = true;
+      if (backgroundError) {
+        button.hidden = true;
+        $("dialog-cancel").textContent = "继续浏览";
+      }
       $("dialog-error").textContent = "";
       try {
         await submit(data);
+        if (backgroundError && (!form.isConnected || !$("dialog").open)) return;
         this.dialogBusy = false;
         this.closeDialog();
       } catch (error) {
+        if (backgroundError && (!form.isConnected || !$("dialog").open)) return backgroundError(error);
+        if (backgroundError) {
+          button.hidden = false;
+          $("dialog-cancel").textContent = "取消";
+        }
         $("dialog-error").textContent = error.message;
         this.dialogBusy = false;
         button.disabled = false;
@@ -1444,6 +1456,7 @@ class ConsoleApp {
     const wasUpdating = resetHostUpdateSession(this);
     this.reloadAfterHostUpdate = wasUpdating;
     this.authenticated = false;
+    this.packageMonitor?.dispose();
     this.markUnconfirmedNudges();
     this.reply = null;
     this.turn = null;

@@ -8,7 +8,8 @@ import { test } from "node:test";
 import { compatibleHostFloor, compareVersions } from "../core/package-host-range.ts";
 import { officialUpdateEntries } from "../core/official-update-registry.ts";
 
-const { catalog, checkOfficialPlugin } = await import(new URL("../market/tools/check-official.mjs", import.meta.url).href);
+const { catalog, checkOfficialPlugin, checkCommunitySettings } =
+  await import(new URL("../market/tools/check-official.mjs", import.meta.url).href);
 const registry = JSON.parse(readFileSync(new URL("../market/official-releases.json", import.meta.url), "utf8"));
 function fixture(id: string) {
   const plugin = registry.plugins.find((p: {id: string}) => p.id === id);
@@ -20,6 +21,41 @@ function fixture(id: string) {
   const check = (...verifiedReleases: unknown[]) => checkOfficialPlugin({ ...plugin, verifiedReleases }, { ...card, version: windows.version });
   return { plugin, windows, linux, check };
 }
+
+test("market requires the same mutable settings on all targets of one community archive", () => {
+  const paths = ["game-settings.json", "gm-settings.json"];
+  const windows = { version: "1.0.0", platform: "win32", sha256: "a".repeat(64), mutableJson: paths };
+  const linux = { ...windows, platform: "linux" };
+  const check = (second: unknown) => checkCommunitySettings({ id: "games/sample", verifiedReleases: [windows, second] });
+  check({ ...linux, mutableJson: paths.toReversed() });
+  check({ ...linux, sha256: "b".repeat(64), mutableJson: undefined });
+  assert.throws(() => check({ ...linux, mutableJson: undefined }), /mutableJson/);
+  assert.throws(() => check({ ...linux, mutableJson: paths.slice(1) }), /mutableJson/);
+});
+
+test("runtime paths belong to a reviewed archive, independent of target platform and path order", () => {
+  const windows = { version: "1.0.0", sha256: "a".repeat(64), runtimePaths: ["desktop/logs", "shots"] };
+  const check = (second: unknown) => checkCommunitySettings({ id: "sample", verifiedReleases: [windows, second] });
+  check({ ...windows, runtimePaths: ["shots", "desktop/logs"] });
+  check({ ...windows, sha256: "b".repeat(64), runtimePaths: ["shots"] });
+  assert.throws(() => check({ ...windows, runtimePaths: ["shots"] }), /runtimePaths/);
+  assert.throws(() => check({ ...windows, runtimePaths: undefined }), /runtimePaths/);
+});
+
+test("official runtime paths must be separate from every packaged file", () => {
+  const { windows, check } = fixture("games");
+  check({ ...windows, runtimePaths: ["shots", "desktop/window.json"] });
+  const inventory = JSON.parse(readFileSync(new URL("../market/inventories/" + windows.inventorySha256 + ".json", import.meta.url), "utf8"));
+  const nested = inventory.files.find((f: {path:string}) => f.path.includes("/")).path;
+  for (const path of [nested, nested.toUpperCase(), nested + "/logs", nested.split("/")[0]]) {
+    assert.throws(() => check({ ...windows, runtimePaths: [path] }), /runtimePaths/);
+  }
+});
+
+test("market rejects mutable settings missing from the reviewed official inventory", () => {
+  const { windows, check } = fixture("games");
+  assert.throws(() => check({ ...windows, mutableJson: ["missing-defaults.json"] }), /mutableJson/);
+});
 
 test("one official archive can be reviewed for distinct platforms in any order", () => {
   const { plugin, windows, linux, check } = fixture("games");

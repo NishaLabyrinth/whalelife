@@ -161,6 +161,20 @@ peer.bind("entry", {
     if (typeof module.apply !== "function") throw Error("插件缺少 apply");
     await module.apply(Object.freeze(ctx));
     peer.flush();
+    return { hasEffects: cleanups.size > 0 };
+  },
+  // Only queried for an opt-in process after its host-side idle deadline.
+  idleCheck() {
+    if (stopping || http?.busy) return "busy";
+    if (cleanups.size) return "resident";
+    // The relay heartbeat and the HTTP watchdog use unref'ed timeouts.
+    // This is an extra guard, not proof that arbitrary private work is idle.
+    const resources = process.getActiveResourcesInfo();
+    if (resources.some(name => ["FSEventWrap", "StatWatcher", "ProcessWrap", "Worker"].includes(name)) ||
+        resources.filter(name => name === "TCPServerWrap").length > 1) return "resident";
+    return resources.some(name =>
+      ["Timeout", "Immediate", "TCPSocketWrap", "UDPSocketWrap"].includes(name))
+      ? "busy" : "ready";
   },
   async stop() {
     if (stopping) return; stopping = true;

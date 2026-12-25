@@ -7,6 +7,7 @@ import { lstat, readFile, readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { directoryIdentity as replacementIdentity, renameDirectory } from "./instance-directory.ts";
 import { directoryAt, validPackagePath, verifyReplacementTree, type OfficialPackageSpec } from "./official-package-files.ts";
+import { mutableJsonPaths, runtimePaths } from "./package-mutable-json.ts";
 
 export const replacementFormat = "whalelife.plugin-replacement/1";
 export type ReplacementJournal = {
@@ -36,6 +37,8 @@ function validSpec(spec: OfficialPackageSpec) {
   return spec && typeof spec.directory === "string" && directoryPattern.test(spec.directory) &&
     typeof spec.sha256 === "string" && /^[a-f0-9]{64}$/.test(spec.sha256) &&
     (spec.recognitionOnly === undefined || typeof spec.recognitionOnly === "boolean") &&
+    (spec.archiveSha256 === undefined || (typeof spec.archiveSha256 === "string" && /^[a-f0-9]{64}$/.test(spec.archiveSha256))) &&
+    (spec.mutableDigest === undefined || (typeof spec.mutableDigest === "string" && /^[a-f0-9]{64}$/.test(spec.mutableDigest))) &&
     (spec.preserve === undefined || Array.isArray(spec.preserve) && spec.preserve.every(validPackagePath));
 }
 function validate(j: ReplacementJournal) {
@@ -50,6 +53,8 @@ function validate(j: ReplacementJournal) {
       new Set(j.children.map(c => c.path.toLowerCase())).size !== j.children.length ||
       new Set(j.children.map(c => c.identity)).size !== j.children.length)
     throw Error("更新事务的版本、路径或目录身份记录不完整。");
+  runtimePaths(j.old.runtimePaths, mutableJsonPaths(j.old.mutableJson));
+  runtimePaths(j.next.runtimePaths, mutableJsonPaths(j.next.mutableJson));
   const paths = new Set(j.children.map(c => c.path.toLowerCase()));
   for (const path of paths) {
     const parts = path.split("/");
@@ -139,7 +144,7 @@ async function recoverOne(root: string, cache: string, name: string): Promise<Re
       throw Error("临时清理目录和当前运行版本不一致。");
     if (!committed && oldTree === original) {
       let donor = newTree;
-      if (live === j.trialIdentity) { await renameDirectory(base, trial, j.trialIdentity); donor = trial; }
+      if (live === j.trialIdentity) { await renameDirectory(base, trial, j.trialIdentity, "stopped-plugin"); donor = trial; }
       for (const { path, identity } of moved) {
         await directoryAt(original, path.slice(0, path.lastIndexOf("/")), true);
         await renameDirectory(join(donor!, path), join(original, path), identity);
