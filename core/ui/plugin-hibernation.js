@@ -42,12 +42,15 @@ function idleControls(id, plugin, data) {
   const setting = data.idleMinutesByPlugin?.[id];
   const mode = setting?.mode === "custom" ? "custom" : setting?.mode === "plugin" ? "plugin" : "global";
   const pluginDefault = Number.isFinite(plugin.pluginIdleMinutes) ? plugin.pluginIdleMinutes : null;
+  // 选过「出厂默认」但插件这份版本暂时没声明分钟：仍保留这一档、注明暂用全局，保存时不当成「跟随全局」删掉；
+  // 插件恢复声明后原选择照旧生效。
+  const pending = mode === "plugin" && pluginDefault === null;
   const options = [
     `<option value="global"${mode === "global" ? " selected" : ""}>跟随全局</option>`,
-    ...(pluginDefault === null ? [] : [`<option value="plugin"${mode === "plugin" ? " selected" : ""}>出厂默认</option>`]),
+    ...(pluginDefault === null && !pending ? [] : [`<option value="plugin"${mode === "plugin" ? " selected" : ""}>${pending ? `出厂默认（暂用全局 ${e(data.idleMinutes)} 分钟）` : "出厂默认"}</option>`]),
     `<option value="custom"${mode === "custom" ? " selected" : ""}>自定义</option>`,
   ];
-  const shown = mode === "custom" ? setting.idleMinutes : mode === "plugin" && pluginDefault !== null ? pluginDefault : data.idleMinutes;
+  const shown = mode === "custom" ? setting.idleMinutes : mode === "plugin" ? (pluginDefault ?? data.idleMinutes) : data.idleMinutes;
   return `<span class="hibernation-idle"><select name="idleMode:${e(id)}" data-hibernation-mode="${e(id)}" data-hibernation-default="${pluginDefault ?? ""}" aria-label="闲置时间">${options.join("")}</select>
     <span class="hibernation-minutes"><input type="number" min="1" max="1440" step="1" name="idleMinutesFor:${e(id)}" value="${e(shown)}" aria-label="自定义闲置分钟" title="自定义闲置分钟（1–1440）"${mode === "custom" ? "" : " disabled"}><span class="hibernation-unit">分</span></span></span>`;
 }
@@ -58,15 +61,22 @@ function bindIdleModes(app) {
   if (!selects?.length) return;
   const global = root.querySelector?.("input[name=idleMinutes]");
   const field = select => root.querySelector(`input[name="idleMinutesFor:${select.dataset.hibernationMode}"]`);
+  // 本次在「自定义」里填过的数：切走再切回来还留着。
+  const drafts = new Map();
   const sync = select => {
     const input = field(select);
     if (!input) return;
     input.disabled = select.value !== "custom";
-    // 非自定义时，数字框显示这一档实际会用到的分钟：出厂默认取插件声明值，跟随全局取全局框当前值。
-    if (select.value === "plugin") input.value = select.dataset.hibernationDefault ?? "";
+    // 非自定义时，数字框显示这一档实际会用到的分钟：出厂默认取插件声明值（缺声明时暂用全局），跟随全局取全局框当前值。
+    if (select.value === "plugin") input.value = select.dataset.hibernationDefault || (global?.value ?? "");
     else if (select.value === "global") input.value = global?.value ?? "";
+    else if (drafts.has(select)) input.value = drafts.get(select);
   };
-  for (const select of selects) select.addEventListener("change", () => sync(select));
+  for (const select of selects) {
+    const input = field(select);
+    input?.addEventListener?.("input", () => { if (select.value === "custom") drafts.set(select, input.value); });
+    select.addEventListener("change", () => sync(select));
+  }
   global?.addEventListener?.("input", () => {
     for (const select of selects) if (select.value === "global") {
       const input = field(select);

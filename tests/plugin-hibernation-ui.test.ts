@@ -178,3 +178,33 @@ test("可休眠插件每行给出三档闲置时间（跟随全局 / 出厂默�
   await dialog.submit(draft);
   assert.deepEqual(payloads.at(-1).idleMinutesByPlugin, {});
 });
+
+
+test("选过出厂默认的插件暂时没有声明分钟时，保留这一档并在保存其他插件后仍生效", async t => {
+  const { app, button, dialog, snapshot } = fixture();
+  snapshot.idleMinutes = 12;
+  snapshot.idleMinutesByPlugin = { group: { mode: "plugin" } };
+  snapshot.plugins[0].pluginIdleMinutes = null;
+  snapshot.plugins[0].idleMinutes = 12;
+  snapshot.plugins[0].idleMode = "plugin";
+  const payloads: any[] = [];
+  t.mock.method(globalThis, "fetch", async (_path: string, init: RequestInit) => {
+    if (init.method === "POST") payloads.push(JSON.parse(String(init.body)));
+    return Response.json(snapshot);
+  });
+  await bindPluginHibernation(app);
+  button.onclick();
+  assert.match(dialog.body, /<option value="plugin" selected>出厂默认（暂用全局 12 分钟）<\/option>/);
+  assert.match(dialog.body, /name="idleMode:group"[\s\S]*?value="12"/);
+  // 只改别的插件：这一档仍提交，原偏好不被当成「跟随全局」删掉
+  const draft = new FormData();
+  draft.set("idleMinutes", "12");
+  draft.set("idleMode:group", "plugin");
+  draft.set("idleMode:group/child", "plugin");
+  await dialog.submit(draft);
+  assert.deepEqual(payloads.at(-1).idleMinutesByPlugin.group, { mode: "plugin" });
+  // 用户明确改回跟随全局：不再留下旧偏好
+  draft.set("idleMode:group", "global");
+  await dialog.submit(draft);
+  assert.equal(payloads.at(-1).idleMinutesByPlugin.group, undefined);
+});
