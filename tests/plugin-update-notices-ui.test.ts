@@ -193,7 +193,9 @@ function staleStore(t: TestContext, replies: (Response | Promise<Response>)[], r
   const listing = { onclick: null as any, contains: () => false };
   const root = { isConnected: true, ownerDocument: doc, addEventListener() {}, querySelectorAll: () => [],
     querySelector: (s: string) => s === "[data-store-results]" ? listing : null };
-  const content = { ownerDocument: doc, querySelectorAll: () => [], querySelector: () => root };
+  const checkStatus = { textContent: "" };
+  const content = { ownerDocument: doc, querySelectorAll: (s: string) => s === "[data-plugin-check-status]" ? [checkStatus] : [],
+    querySelector: () => root };
   const submissions: (() => Promise<void>)[] = [], messages: string[] = [];
   const app = { content, state: {...state, communityPlugins: [], pluginUpdates: [row]}, async refreshStatus() {},
     toast(message: string) { messages.push(message); },
@@ -204,7 +206,7 @@ function staleStore(t: TestContext, replies: (Response | Promise<Response>)[], r
   bindStore(app, content, false);
   const dataset = {pluginUpdate: row.id, source: row.source, version: row.latestVersion};
   const click = () => listing.onclick({target: {closest: (s: string) => s === "[data-plugin-update]" ? {dataset} : null}});
-  return { app, click, root, submissions, messages, posts, paths: () => posts.map(post => post.path.split("/").at(-1)) };
+  return { app, click, root, submissions, messages, checkStatus, posts, paths: () => posts.map(post => post.path.split("/").at(-1)) };
 }
 
 for (const row of state.pluginUpdates) {
@@ -232,8 +234,18 @@ test("recheck refreshes the list without substituting a different target or sour
     assert.deepEqual(f.paths(), ["preview", "check"]);
     assert.deepEqual(f.app.state.pluginUpdates, updates);
     assert.equal(f.submissions.length, 0);
-    assert.match(f.messages.join(" "), /已变化|已刷新/);
+    assert.match(f.checkStatus.textContent, /已变化|已刷新/);
+    assert.deepEqual(f.messages, []);
   }
+});
+
+test("an incomplete recheck without this release explains the failure in the store", async t => {
+  const f = staleStore(t, [expired(), Response.json({updates:[], incomplete:true})]);
+  await f.click();
+  assert.deepEqual(f.paths(), ["preview", "check"]);
+  assert.match(f.checkStatus.textContent, /暂时无法核验/);
+  assert.deepEqual(f.messages, []);
+  assert.equal(f.submissions.length, 0);
 });
 
 test("ordinary errors, failed checks and repeated expiration cannot loop or reuse an old notice", async t => {
@@ -248,7 +260,7 @@ test("ordinary errors, failed checks and repeated expiration cannot loop or reus
     await f.click();
     assert.deepEqual(f.paths(), expected);
     assert.equal(f.submissions.length, 0);
-    assert.ok(f.messages.length);
+    assert.ok(f.messages.length || f.checkStatus.textContent.includes("失败"));
   }
 });
 
