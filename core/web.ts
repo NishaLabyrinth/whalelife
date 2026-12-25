@@ -27,7 +27,7 @@ import { officialUpdateEntries, readOfficialUpdateEntries } from "./official-upd
 import { HostUpdates } from "./host-updates.ts";
 import { CacheDiagnostics } from "./cache-diagnostics.ts";
 import { ConsoleAccess } from "./console-access.ts";
-import { configureNetworkProxy, networkFetch, normalizeProxyURL, proxyAddressError, summary as networkProxySummary, testProxyConnection, validateNetworkProxy } from "./network-proxy.ts";
+import { configureNetworkProxy, networkFetch, networkProxyNeedsApply, normalizeProxyURL, proxyAddressError, setRunningDirectFallback, summary as networkProxySummary, testProxyConnection, validateNetworkProxy } from "./network-proxy.ts";
 import { configureDownloadSources, normalizeDownloadSettings } from "./download-sources.ts";
 import { callTimeoutBounds, defaultCallTimeoutMs, validCallTimeout, validCallTimeoutId } from "./plugin-process.ts";
 import { marketAsset, marketMetadata } from "./market-download.ts";
@@ -379,12 +379,28 @@ export async function startWeb(config: any, services: any, runtime: any) {
         if (!input || typeof input !== "object" || Array.isArray(input) ||
             (input.enabled !== undefined && typeof input.enabled !== "boolean") ||
             (input.url !== undefined && typeof input.url !== "string") ||
-            (input.no_proxy !== undefined && typeof input.no_proxy !== "string"))
+            (input.no_proxy !== undefined && typeof input.no_proxy !== "string") ||
+            (input.direct_fallback !== undefined && typeof input.direct_fallback !== "boolean"))
           return send(400, { error: "网络设置格式无效。" });
         if (input.revision !== revision) return send(409, { error: "网络设置已变化，请刷新后重新编辑。" });
         const url = input.url === undefined ? settings.url : input.url.trim();
         const noProxy = input.no_proxy ?? settings.no_proxy;
-        if (url.length > 512 || noProxy.length > 1024) return send(400, { error: "代理地址或 NO_PROXY 过长。" });
+        const wantsFallback = input.direct_fallback === undefined ? settings.direct_fallback === true : input.direct_fallback;
+        // 用户明确关掉直连回退时，运行中的回退必须真的停：这份设置整体应用不了（例如开着代理却清空地址、
+        // 又没有环境变量代理，或者下载源写错）时也要停，并明确报错说明当前状态，不能回「已保存」后继续直连。
+        const stopFallback = () => {
+          if (wantsFallback) return "";
+          // 运行中本来就没在用代理时，没有可说的；已经关过一次的也继续看磁盘说清状态。
+          if (networkProxySummary().source === null) return "";
+          setRunningDirectFallback(false);
+          const now = networkProxySummary();
+          const running = `当前运行中仍是${now.enabled ? "代理 " + now.url : "不使用代理"}，直连回退已关闭。`;
+          // 磁盘上的回退还开着（这次没保存成，或上一回失败后一直没保存成）：提醒不能只在第一次关闭时出现。
+          return settings.direct_fallback === true
+            ? `${running}本次设置未保存。直连回退仅在当前运行中临时关闭，重启或重新保存网络设置后可能恢复。请修正代理地址，再保存关闭状态。`
+            : running;
+        };
+        if (url.length > 512 || noProxy.length > 1024) return send(400, { error: `代理地址或 NO_PROXY 过长。${stopFallback()}` });
         let downloads;
         try {
           downloads = normalizeDownloadSettings({
@@ -392,19 +408,29 @@ export async function startWeb(config: any, services: any, runtime: any) {
             mirror_url: input.mirror_url === undefined ? settings.mirror_url : input.mirror_url,
           });
         } catch (error) {
-          return send(400, { error: error instanceof Error ? error.message : "请检查下载源设置。" });
+          // 下载源写错也让整份设置存不进去：回退照样先停，并说清当前运行状态。
+          return send(400, { error: `${error instanceof Error ? error.message : "请检查下载源设置。"}${stopFallback()}` });
         }
-        const candidate = { enabled: input.enabled ?? settings.enabled, url, no_proxy: noProxy, ...downloads };
-        const proxyChanged = candidate.enabled !== settings.enabled || url !== settings.url || noProxy !== settings.no_proxy;
-        if (proxyChanged) {
+        const candidate = { enabled: input.enabled ?? settings.enabled, url, no_proxy: noProxy,
+          direct_fallback: wantsFallback, ...downloads };
+        const proxyChanged = candidate.enabled !== settings.enabled || url !== settings.url || noProxy !== settings.no_proxy ||
+          candidate.direct_fallback !== (settings.direct_fallback === true);
+        // 磁盘值与输入一致，运行值仍可能不是这一份（配置在进程运行期间被外部改过，之后在控制台保存了同样的值）。
+        // 这时也得重建分发器，否则接口回 200、页面显示已保存，实际请求仍按旧的开关走。
+        const applyProxy = proxyChanged || networkProxyNeedsApply(candidate, process.env);
+        if (applyProxy) {
           if (url && !normalizeProxyURL(url) && (url !== settings.url || candidate.enabled))
-            return send(400, { error: proxyAddressError });
+            return send(400, { error: `${proxyAddressError}。${stopFallback()}` });
           try { validateNetworkProxy(candidate, process.env); }
-          catch { return send(400, { error: "请填写有效的 HTTP 代理地址，或设置可用的 HTTPS_PROXY / HTTP_PROXY 环境变量。" }); }
+          catch (error) {
+            const reason = error instanceof Error && error.message ? error.message
+              : "请填写有效的 HTTP 代理地址，或设置可用的 HTTPS_PROXY / HTTP_PROXY 环境变量。";
+            return send(400, { error: `代理设置未生效：${reason}。${stopFallback()}` });
+          }
         }
         const saved = await services.modelConfig.setNetworkSettings(revision, candidate);
         // 只改下载源时不要重建代理，避免中断已在途的请求。
-        if (proxyChanged) configureNetworkProxy(saved.settings, process.env);
+        if (applyProxy) configureNetworkProxy(saved.settings, process.env);
         configureDownloadSources(saved.settings);
         return send(200, { revision: saved.revision, ...view(saved.settings) });
       }

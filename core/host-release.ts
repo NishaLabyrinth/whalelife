@@ -169,14 +169,17 @@ async function mirroredManifest(request: NetworkFetch, expectedVersion?: string)
 }
 
 async function readManifest(request: NetworkFetch) {
+  // 检查本体更新读的是公开清单（无凭据、无请求体，版本与摘要仍由官方正式标签校验）：
+  // 和发行包一样标明用途，用户打开直连回退开关时，代理连不上也能改直连。
+  const requestDownload: NetworkFetch = (input, init) => request(input, init, "public-download");
   const signal = AbortSignal.timeout(10_000);
   function fallback(error: unknown, version?: string) {
     const timedOut = error instanceof Error && (error.name === "TimeoutError" || (signal.aborted && error.name === "AbortError"));
     if (!hasDownloadMirror() || !(error instanceof TypeError || timedOut)) throw error;
-    return mirroredManifest(request, version);
+    return mirroredManifest(requestDownload, version);
   }
   let latest;
-  try { latest = await requestAsset(manifestURL, signal, request); }
+  try { latest = await requestAsset(manifestURL, signal, requestDownload); }
   catch (error) { return fallback(error); }
   if (!redirects.has(latest.status) && latest.status !== 200) return manifestFailure(latest);
   await latest.body?.cancel();
@@ -187,7 +190,7 @@ async function readManifest(request: NetworkFetch) {
   if (!versionPattern.test(version) || tagged.href !== `${repository}/releases/download/v${version}/${hostManifestName}`)
     throw Error("更新清单必须来自官方仓库的正式版本标签");
   let response;
-  try { response = await fetchAsset(tagged.href, signal, request); }
+  try { response = await fetchAsset(tagged.href, signal, requestDownload); }
   catch (error) { return fallback(error, version); }
   if (response.status !== 200) return manifestFailure(response);
   try { return { version, bytes: await boundedBytes(response, manifestLimit) }; }
@@ -211,6 +214,8 @@ export async function latestHostRelease(current: string, request: NetworkFetch =
 
 async function download(release: HostRelease, request: NetworkFetch) {
   // The exact archive version, size and digest come from the verified manifest.
+  // 发行包属于明确的公开下载：只有用户打开直连回退开关时才会在代理连不上时改直连。
+  const requestDownload: NetworkFetch = (input, init) => request(input, init, "public-download");
   const original = downloadURL(release.version);
   const candidates = downloadCandidates(new URL(original));
   const deadline = AbortSignal.timeout(180_000);
@@ -223,7 +228,7 @@ async function download(release: HostRelease, request: NetworkFetch) {
     const signal = AbortSignal.any([deadline, controller.signal]);
     try {
       // Only the original URL can redirect to a signed GitHub CDN location.
-      const response = github ? await fetchAsset(original, signal, request) : await requestAsset(source, signal, request);
+      const response = github ? await fetchAsset(original, signal, requestDownload) : await requestAsset(source, signal, requestDownload);
       if (response.status !== 200 || response.redirected) {
         await response.body?.cancel();
         throw Error(`获取本体发行包失败（HTTP ${response.status}）`);
