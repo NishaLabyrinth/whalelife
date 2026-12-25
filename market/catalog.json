@@ -2840,15 +2840,25 @@
       "id": "adventure",
       "author": "asd806384376",
       "name": "文字冒险",
-      "description": "按 QQ 号分别保存文字冒险进度，支持多种题材、D100 判定、自然语言指令、存档与闲置清理。",
+      "description": "支持 QQ 和网页对话的文字冒险，进度分开保存。可选剧本与难度，支持 D100 判定、存档和本机语音朗读。",
       "repository": "https://github.com/asd806384376/whalelife-plugin-adventure",
       "feedback": "https://github.com/asd806384376/whalelife-plugin-adventure/issues",
       "dependencies": [],
       "collected": "2026-12-23",
       "stars": 0,
-      "version": "0.1.4",
-      "installation": "https://github.com/asd806384376/whalelife-plugin-adventure/blob/ccbaaa8e0da4ff6e24cee2694fbb5c4c17d06d54/README.md",
+      "version": "0.1.5",
+      "installation": "https://github.com/asd806384376/whalelife-plugin-adventure/blob/d559ea3543f35061f2dfad40f93747ebc8a189ed/README.md",
       "verifiedReleases": [
+        {
+          "version": "0.1.5",
+          "hostRange": ">=0.1.30 <0.2.0",
+          "platform": "win32",
+          "arch": "x64",
+          "assetUrl": "https://github.com/asd806384376/whalelife-plugin-adventure/releases/download/v0.1.5/adventure-0.1.5.wlpkg.gz",
+          "sizeBytes": 316391,
+          "sha256": "10f9da17cf9fefe4c238c6d1dc7b3be151ea8ecffaf7ee206147e2721d646752",
+          "dependencies": {}
+        },
         {
           "version": "0.1.4",
           "hostRange": "0.1.26",
