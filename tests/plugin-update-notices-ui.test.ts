@@ -1,4 +1,4 @@
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { setImmediate as nextTurn } from "node:timers/promises";
 
@@ -172,6 +172,101 @@ test("official and community store updates preview dependencies and post only th
     assert.deepEqual(posts.at(-1), {path: "/api/plugin-updates/apply", data: {...data, planKey: "approved"}});
     assert.ok(!app.state.pluginUpdates.some(p => p.id === entry.id));
     assert.ok(!posts.some(p => p.path.endsWith("/check")));
+  }
+});
+
+const expired = () => Response.json({code: "PLUGIN_UPDATE_CHECK_REQUIRED", error: "过期"}, {status: 409});
+const notice = state.pluginUpdates[0];
+const checked = (updates = [notice]) => Response.json({ updates });
+const preview = (row = notice) => Response.json({
+  id: row.id, installedVersion: row.installedVersion, version: row.latestVersion, planKey: "rechecked",
+});
+
+function staleStore(t: TestContext, replies: (Response | Promise<Response>)[], row = notice) {
+  const posts: {path: string; data: unknown}[] = [];
+  t.mock.method(globalThis, "fetch", async (path: string, init: RequestInit) => {
+    if (init.method !== "POST") return Response.json({plugins: []});
+    posts.push({path, data: JSON.parse(String(init.body))});
+    return replies.shift() ?? Response.json({error: "unexpected request"}, {status: 400});
+  });
+  const doc = { getElementById: () => null };
+  const listing = { onclick: null as any, contains: () => false };
+  const root = { isConnected: true, ownerDocument: doc, addEventListener() {}, querySelectorAll: () => [],
+    querySelector: (s: string) => s === "[data-store-results]" ? listing : null };
+  const content = { ownerDocument: doc, querySelectorAll: () => [], querySelector: () => root };
+  const submissions: (() => Promise<void>)[] = [], messages: string[] = [];
+  const app = { content, state: {...state, communityPlugins: [], pluginUpdates: [row]}, async refreshStatus() {},
+    toast(message: string) { messages.push(message); },
+    dialog(title: string, body: string, submit?: () => Promise<void>) {
+      messages.push(title + body);
+      if (submit) submissions.push(submit);
+    } };
+  bindStore(app, content, false);
+  const dataset = {pluginUpdate: row.id, source: row.source, version: row.latestVersion};
+  const click = () => listing.onclick({target: {closest: (s: string) => s === "[data-plugin-update]" ? {dataset} : null}});
+  return { app, click, root, submissions, messages, posts, paths: () => posts.map(post => post.path.split("/").at(-1)) };
+}
+
+for (const row of state.pluginUpdates) {
+  test(row.runtimeId + " rechecks an expired preview once and still needs confirmation", async t => {
+    const f = staleStore(t, [expired(), checked([row]), preview(row), expired()], row);
+    const data = {id:row.id, source:row.source, version:row.latestVersion};
+    await f.click();
+    assert.deepEqual(f.posts, [
+      {path:"/api/plugin-updates/preview", data}, {path:"/api/plugin-updates/check", data:{}},
+      {path:"/api/plugin-updates/preview", data},
+    ]);
+    assert.equal(f.submissions.length, 1);
+    await assert.rejects(f.submissions[0]());
+    assert.deepEqual(f.paths(), ["preview", "check", "preview", "apply"]);
+    assert.deepEqual(f.posts.at(-1)?.data, {...data, planKey:"rechecked"});
+  });
+}
+
+test("recheck refreshes the list without substituting a different target or source", async t => {
+  for (const changed of [null, {id:"other"}, {source:"community" as const}, {repository:"https://github.com/other/gallery"},
+    {runtimeId:"surf/bilibili" as const}, {installedVersion:"1.3.0"}, {latestVersion:"1.11.0"}]) {
+    const updates = changed ? [{...notice, ...changed}] : [];
+    const f = staleStore(t, [expired(), checked(updates)]);
+    await f.click();
+    assert.deepEqual(f.paths(), ["preview", "check"]);
+    assert.deepEqual(f.app.state.pluginUpdates, updates);
+    assert.equal(f.submissions.length, 0);
+    assert.match(f.messages.join(" "), /已变化|已刷新/);
+  }
+});
+
+test("ordinary errors, failed checks and repeated expiration cannot loop or reuse an old notice", async t => {
+  for (const replies of [
+    [Response.json({error:"过期"}, {status:409})],
+    [Response.json({code:"PLUGIN_UPDATE_CHECK_REQUIRED", error:"失败"}, {status:503})],
+    [expired(), Response.json({error:"离线"}, {status:503})],
+    [expired(), checked(), expired()],
+  ]) {
+    const expected = ["preview", "check", "preview"].slice(0, replies.length);
+    const f = staleStore(t, replies);
+    await f.click();
+    assert.deepEqual(f.paths(), expected);
+    assert.equal(f.submissions.length, 0);
+    assert.ok(f.messages.length);
+  }
+});
+
+test("a stale preview joins the running manual check and a closed store never confirms", async t => {
+  for (const close of [false, true]) {
+    let release!: (value: Response) => void;
+    const pending = new Promise<Response>(resolve => { release = resolve; });
+    const f = staleStore(t, [pending, expired(), preview()]);
+    const manual = loadPluginUpdates(f.app);
+    const clicked = f.click();
+    try {
+      await nextTurn();
+      assert.deepEqual(f.paths(), ["check", "preview"]);
+      f.root.isConnected = !close;
+    } finally { release(checked()); }
+    await Promise.all([manual, clicked]);
+    assert.deepEqual(f.paths(), close ? ["check", "preview"] : ["check", "preview", "preview"]);
+    assert.equal(f.submissions.length, close ? 0 : 1);
   }
 });
 

@@ -153,9 +153,17 @@ async function restorePluginUpdates(app) {
   }
 }
 
-export async function loadPluginUpdates(app) {
+export async function loadPluginUpdates(app, { joinPending = false } = {}) {
+  // Ignore duplicate manual clicks. A stale preview needs the actual result of
+  // the in-flight check, never the old notices that may survive a failed check.
+  if (app.pluginUpdateRead) return joinPending ? app.pluginUpdateRead : undefined;
+  app.pluginUpdateRead = checkPluginUpdates(app);
+  try { return await app.pluginUpdateRead; }
+  finally { app.pluginUpdateRead = null; }
+}
+
+async function checkPluginUpdates(app) {
   const state = app.state;
-  if (state.pluginUpdateCheck?.pending) return;
   const check = { key: installedKey(state), pending: true, message: "" };
   state.pluginUpdateCheck = check;
   paintCheckControls(app);
@@ -167,6 +175,7 @@ export async function loadPluginUpdates(app) {
     check.incomplete = incomplete;
     check.message = updateSummary(state, updates, incomplete);
     paintUpdates(app);
+    return { updates, incomplete };
   } catch (error) {
     state.pluginUpdates = state.pluginUpdates?.filter(update => update.source !== "community") ?? [];
     paintUpdates(app);

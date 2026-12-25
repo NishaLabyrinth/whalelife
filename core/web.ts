@@ -603,7 +603,9 @@ export async function startWeb(config: any, services: any, runtime: any) {
         const installed = await pluginView(async () => runtime.list());
         const notice = pluginUpdates.snapshot(installed).updates.find(row => row.id === input.id &&
           row.source === input.source && row.latestVersion === input.version);
-        if (!notice) return send(409, {error:"请先手动检查插件更新，再确认当前可用的新版。"});
+        if (!notice) return send(409, apply
+          ? {error:"更新检查结果已变化，请重新打开更新预览并确认。"}
+          : {code:"PLUGIN_UPDATE_CHECK_REQUIRED", error:"更新检查结果已失效，请重新点击更新。"});
         if (apply && (typeof input.planKey !== "string" || !/^[0-9a-f]{64}$/.test(input.planKey)))
           return send(409, {error:"请重新查看更新计划并确认。"});
         // Both preview and confirmation re-read the published approvals. Never accept
