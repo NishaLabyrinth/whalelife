@@ -599,8 +599,23 @@ test("关闭直连回退没保存成功时，报错说明只是当前运行中�
   assert.equal(after.settings.direct_fallback, true);
   assert.equal(after.effective.directFallback, false);
 
+  // 同一个输入再保存一次：上一回已经把运行中的回退关掉了，提醒不能因此消失。
+  const again = await network({ revision: after.revision, url: "", direct_fallback: false }, 400);
+  assert.match(again.error, /直连回退已关闭/);
+  assert.match(again.error, /本次设置未保存。直连回退仅在当前运行中临时关闭，重启或重新保存网络设置后可能恢复/);
+  // 换一个格式无效的地址也一样，原始的地址错误照旧。
+  const badAddress = await network({ revision: after.revision, url: "http://127.0.0.1:99999", direct_fallback: false }, 400);
+  assert.match(badAddress.error, /代理/);
+  assert.match(badAddress.error, /本次设置未保存。直连回退仅在当前运行中临时关闭/);
+  assert.equal((await network()).settings.direct_fallback, true);
+  assert.equal((await network()).effective.directFallback, false);
+
   // 把地址改对再保存关闭，这次才真正写进磁盘。
   const saved = await network({ revision: after.revision, url: "http://127.0.0.1:9", direct_fallback: false });
   assert.equal(saved.settings.direct_fallback, false);
   assert.equal(saved.effective.directFallback, false);
+  // 磁盘已经关掉了：再失败就不用再说「临时关闭、重启后可能恢复」。
+  const laterBad = await network({ revision: saved.revision, url: "", direct_fallback: false }, 400);
+  assert.match(laterBad.error, /代理设置未生效/);
+  assert.doesNotMatch(laterBad.error, /临时关闭/);
 });

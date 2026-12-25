@@ -405,10 +405,13 @@ export async function startWeb(config: any, services: any, runtime: any) {
         // 用户明确关掉直连回退时，运行中的回退必须真的停：这份设置整体应用不了（例如开着代理却清空地址、
         // 又没有环境变量代理）时也要停，并明确报错说明当前状态，不能回「已保存」后继续直连。
         const stopFallback = () => {
-          if (candidate.direct_fallback === true || !setRunningDirectFallback(false)) return "";
+          if (candidate.direct_fallback === true) return "";
+          // 运行中本来就没在用代理时，没有可说的；已经关过一次的也继续看磁盘说清状态。
+          if (networkProxySummary().source === null) return "";
+          setRunningDirectFallback(false);
           const now = networkProxySummary();
           const running = `当前运行中仍是${now.enabled ? "代理 " + now.url : "不使用代理"}，直连回退已关闭。`;
-          // 磁盘上的回退还开着：这次关闭没保存成功，重启或重新保存会恢复，得跟用户说清。
+          // 磁盘上的回退还开着（这次没保存成，或上一回失败后一直没保存成）：提醒不能只在第一次关闭时出现。
           return settings.direct_fallback === true
             ? `${running}本次设置未保存。直连回退仅在当前运行中临时关闭，重启或重新保存网络设置后可能恢复。请修正代理地址，再保存关闭状态。`
             : running;
