@@ -208,3 +208,64 @@ test("选过出厂默认的插件暂时没有声明分钟时，保留这一档�
   await dialog.submit(draft);
   assert.equal(payloads.at(-1).idleMinutesByPlugin.group, undefined);
 });
+
+
+test("已保存的自定义分钟切走再切回仍留着；暂用全局的出厂默认跟着全局框显示", async t => {
+  const { app, button, dialog, snapshot, options } = fixture();
+  const fake = options as any;
+  snapshot.idleMinutes = 12;
+  snapshot.idleMinutesByPlugin = { group: { mode: "custom", idleMinutes: 17 }, "group/child": { mode: "plugin" } } as any;
+  snapshot.plugins[0].pluginIdleMinutes = null;
+  snapshot.plugins[0].idleMinutes = 17;
+  snapshot.plugins[0].idleMode = "custom";
+  snapshot.plugins[1].pluginIdleMinutes = null;
+  snapshot.plugins[1].idleMinutes = 12;
+  snapshot.plugins[1].idleMode = "plugin";
+  const listen = (node: any) => {
+    node.handlers = {};
+    node.addEventListener = (type: string, fn: Function) => { (node.handlers[type] ??= []).push(fn); };
+    node.fire = (type: string) => { for (const fn of node.handlers[type] ?? []) fn({}); };
+    return node;
+  };
+  const control = (value: string) => listen({ value, disabled: false });
+  const select = (id: string, value: string, def: string, pluginText?: string) => {
+    const node = listen({ value, dataset: { hibernationMode: id, hibernationDefault: def }, options: [
+      { value: "global", textContent: "跟随全局" },
+      { value: "plugin", textContent: pluginText ?? "出厂默认" },
+      { value: "custom", textContent: "自定义" },
+    ] });
+    return node;
+  };
+  const groupSelect = select("group", "custom", "");
+  const childSelect = select("group/child", "plugin", "", "出厂默认（暂用全局 12 分钟）");
+  const groupInput = control("17");
+  const childInput = control("12");
+  const globalInput = control("12");
+  fake.querySelectorAll = (selector: string) => selector === "select[data-hibernation-mode]" ? [groupSelect, childSelect] : [];
+  fake.querySelector = (selector: string) => {
+    if (selector === "input[name=idleMinutes]") return globalInput;
+    const match = /^input\[name="idleMinutesFor:(.+)"\]$/.exec(selector);
+    if (match) return match[1] === "group" ? groupInput : match[1] === "group/child" ? childInput : null;
+    return null;
+  };
+  t.mock.method(globalThis, "fetch", async () => Response.json(snapshot));
+  await bindPluginHibernation(app);
+  button.onclick();
+  assert.match(dialog.body, /<option value="plugin" selected>出厂默认（暂用全局 12 分钟）<\/option>/);
+  // 已保存的自定义 17：不改数字、切到跟随全局再切回来，仍是 17（不是被全局 12 顶掉的值）
+  assert.equal(groupInput.value, "17");
+  groupSelect.value = "global";
+  groupSelect.fire("change");
+  assert.equal(groupInput.value, "12");
+  assert.equal(groupInput.disabled, true);
+  groupSelect.value = "custom";
+  groupSelect.fire("change");
+  assert.equal(groupInput.value, "17");
+  assert.equal(groupInput.disabled, false);
+  // 暂用全局的那一档：全局改成 13，数字框和选项文字一起跟着走
+  globalInput.value = "13";
+  globalInput.fire("input");
+  assert.equal(childInput.value, "13");
+  assert.equal(groupInput.value, "17");
+  assert.equal(childSelect.options[1].textContent, "出厂默认（暂用全局 13 分钟）");
+});

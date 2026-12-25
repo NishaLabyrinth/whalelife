@@ -74,13 +74,22 @@ function bindIdleModes(app) {
   };
   for (const select of selects) {
     const input = field(select);
+    // 已保存的自定义值先记进草稿：没改数字就切走再切回，不至于被全局值顶掉。
+    if (input && select.value === "custom") drafts.set(select, input.value);
     input?.addEventListener?.("input", () => { if (select.value === "custom") drafts.set(select, input.value); });
     select.addEventListener("change", () => sync(select));
   }
   global?.addEventListener?.("input", () => {
-    for (const select of selects) if (select.value === "global") {
+    for (const select of selects) {
       const input = field(select);
-      if (input) input.value = global.value;
+      if (select.value === "global") {
+        if (input) input.value = global.value;
+      } else if (select.value === "plugin" && !select.dataset.hibernationDefault) {
+        // 「出厂默认（暂用全局）」：数字框和那一档的文字都跟着全局框走，别停在打开时的旧值。
+        if (input) input.value = global.value;
+        const option = [...(select.options ?? [])].find?.(item => item.value === "plugin");
+        if (option) option.textContent = `出厂默认（暂用全局 ${global.value} 分钟）`;
+      }
     }
   });
 }
