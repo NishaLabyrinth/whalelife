@@ -3,7 +3,8 @@ import { createHash } from "node:crypto";
 import { mkdir, readFile, readdir, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
-import { ensureOfficialPackage } from "../core/official-package-download.ts";
+import { configureDownloadSources } from "../core/download-sources.ts";
+import { ensureCachedPackage, ensureOfficialPackage, type PackageDownloadProgress } from "../core/official-package-download.ts";
 import { temporaryDirectory } from "./temporary-directory.ts";
 
 const bytes = "test archive verified bytes";
@@ -13,6 +14,71 @@ const asset = { sha256, sizeBytes: Buffer.byteLength(bytes), repository, assetUr
 const cdn = "https://release-assets.githubusercontent.com/github-production-release-asset/100/fixture?signature=temporary";
 const cacheDir = (root: string) => join(root, ".artifacts", "official-packages");
 const archiveName = sha256 + ".wlpkg.gz";
+type Event = Parameters<PackageDownloadProgress>[0];
+
+test("streamed progress uses actual chunks, is shared with late callers, and counts no cached bytes", async t => {
+  const root = await temporaryDirectory("whale-package-progress-");
+  const data = Buffer.from(bytes), totalBytes = data.length;
+  const network = t.mock.method(globalThis, "fetch", async () => new Response(new ReadableStream({
+    start(controller) {
+      controller.enqueue(data.subarray(0, 3));
+      controller.enqueue(data.subarray(3, 10));
+      controller.enqueue(data.subarray(10));
+      controller.close();
+    },
+  })));
+  const events: Event[] = [], late: Event[] = [], cached: Event[] = [];
+  let joined: Promise<void> | undefined;
+  await ensureOfficialPackage(root, asset, undefined, event => {
+    events.push(event);
+    if (event.receivedBytes === 3) {
+      joined = ensureOfficialPackage(root, asset, undefined, next => late.push(next));
+    }
+  });
+  await joined;
+  await ensureOfficialPackage(root, asset, undefined, event => cached.push(event));
+  assert.equal(network.mock.callCount(), 1);
+  assert.deepEqual(events, [
+    ...[0, 3, 10, totalBytes].map(receivedBytes => ({ stage: "downloading", receivedBytes, totalBytes })),
+    { stage: "verifying", receivedBytes: totalBytes, totalBytes },
+  ]);
+  assert.deepEqual(late, events.slice(1));
+  assert.deepEqual(cached, [{ stage: "cached", receivedBytes: 0, totalBytes: 0 }]);
+});
+
+test("a checksum failure resets the source count to zero and never treats a corrupt cache as a hit", async t => {
+  configureDownloadSources({ download_mode: "custom", mirror_url: "https://mirror.example.com" });
+  t.after(() => configureDownloadSources({ download_mode: "github" }));
+  const root = await temporaryDirectory("whale-package-progress-"), events: Event[] = [];
+  const cache = cacheDir(root), invalid = "?".repeat(bytes.length);
+  await mkdir(cache, { recursive: true });
+  await writeFile(join(cache, archiveName), invalid);
+  const fetch = t.mock.method(globalThis, "fetch", async (url: URL) =>
+    new Response(url.hostname === "mirror.example.com" ? invalid : bytes));
+  await ensureOfficialPackage(root, asset, undefined, event => events.push(event));
+  assert.equal(fetch.mock.callCount(), 2);
+  const attempt = [
+    { stage: "downloading", receivedBytes: 0, totalBytes: asset.sizeBytes },
+    { stage: "downloading", receivedBytes: asset.sizeBytes, totalBytes: asset.sizeBytes },
+    { stage: "verifying", receivedBytes: asset.sizeBytes, totalBytes: asset.sizeBytes },
+  ];
+  assert.deepEqual(events, [...attempt, ...attempt]);
+  assert.equal(await readFile(join(cache, archiveName), "utf8"), bytes);
+});
+
+test("a progress observer cannot corrupt another observer or break cache publishing", async () => {
+  const root = await temporaryDirectory("whale-cache-progress-"), events: Event[] = [];
+  const eventsFromReader = (event: Event) => events.push(event);
+  await Promise.all([
+    ensureCachedPackage(root, asset, write => write(Buffer.from(bytes)), undefined, event => {
+      event.receivedBytes = -1;
+      throw Error("observer failure");
+    }),
+    ensureCachedPackage(root, asset, async () => assert.fail("unexpected second population"), undefined, eventsFromReader),
+  ]);
+  assert.deepEqual(events.map(event => event.receivedBytes), [0, bytes.length, bytes.length]);
+  assert.equal(await readFile(join(cacheDir(root), archiveName), "utf8"), bytes);
+});
 
 test("concurrent installations fetch one release, follow the GitHub CDN and reuse the verified cache offline", async t => {
   const root = await temporaryDirectory("whale-official-download-");

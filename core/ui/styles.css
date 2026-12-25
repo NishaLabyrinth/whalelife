@@ -1117,6 +1117,11 @@ input.pref-toggle[type="checkbox"] {
   gap: 15px;
 }
 .plugin-hub-heading { align-items: center; margin-bottom: 16px; }
+.plugin-hub-heading > div:first-child { flex: none; }
+.plugin-card-meta { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 8px; overflow-wrap: anywhere; }
+.plugin-card-meta [data-plugin-rss] { margin-left: auto; }
+[data-plugin-rss] { color: #636b7b; font-size: 11px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+[data-plugin-rss]:empty, #plugin-hibernation-open[hidden] { display: none; }
 #installed-plugins .plugin-grid { grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr)); }
 .community-plugin-notice {
   margin-top: 20px;
@@ -1163,6 +1168,18 @@ input.pref-toggle[type="checkbox"] {
 }
 .store-launch .icon { width: 21px; height: 21px; }
 .plugin-heading-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px; }
+#plugin-hibernation-options { padding: 0; margin: 0; border: 0; min-inline-size: 0; }
+#plugin-hibernation-options .pref-row:first-child { padding-top: 0; }
+#plugin-hibernation-options .pref-row + .pref-row { border-block: 1px solid var(--line); margin-bottom: 16px; }
+#plugin-hibernation-options input[type="number"] { width: 92px; }
+#plugin-hibernation-options details { margin-top: 12px; font-size: 13px; }
+#plugin-hibernation-options summary { cursor: pointer; }
+#plugin-hibernation-options > p:last-child { margin-top: 16px; }
+.hibernation-list { margin-top: 8px; max-height: 30vh; overflow: auto; }
+.hibernation-item { display: flex; align-items: center; gap: 10px; min-height: 40px; padding: 6px 0; border-bottom: 1px solid var(--line); font-size: 13px; overflow-wrap: anywhere; }
+.hibernation-item input { flex: none; }
+.hibernation-item code { color: var(--muted); font-size: 11px; }
+label.hibernation-item { cursor: pointer; }
 .plugin-timeouts { min-width: 0; }
 .plugin-timeouts > .hint { margin: 0 0 12px; }
 .plugin-timeouts h3 { margin: 18px 0 4px; font-size: 13px; }
@@ -1238,6 +1255,60 @@ input.pref-toggle[type="checkbox"] {
 .plugin-check-status:empty { display: none; }
 #plugin-store > .plugin-check-status { margin: 8px var(--store-gutter) 0; }
 .store-detail-body .plugin-check-status { margin: 8px 0 0; }
+[data-package-progress]:not([hidden]) {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 7px 12px;
+  flex: none;
+  padding: 13px 16px;
+  border: 1px solid #dedbf8;
+  border-radius: 14px;
+  background: #f8f7ff;
+  color: var(--text);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+#installed-plugins > [data-package-progress] { margin-bottom: 16px; }
+#plugin-store > [data-package-progress] { margin: 14px var(--store-gutter) 0; }
+.plugin-workspace > [data-package-progress] { margin: 12px 16px; }
+.dialog-body [data-package-progress] { margin-top: 18px; }
+/* Only show the progress bar on the frontmost surface. */
+body:has(#store-drawer[open]) #content [data-package-progress],
+body:has(#dialog[open] [data-package-progress]:not([hidden])) :is(#content, #store-drawer) [data-package-progress] {
+  display: none;
+}
+.package-progress-icon {
+  display: grid;
+  place-items: center;
+  grid-row: span 2;
+  width: 34px;
+  height: 34px;
+  background: #ece9ff;
+  color: var(--accent);
+  border-radius: 10px;
+}
+[data-package-progress] strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.package-transfer { display: flex; gap: 12px; color: #615e77; font-size: 12px; white-space: nowrap; }
+.package-transfer b { color: var(--accent); font-weight: 600; }
+.package-percent { text-align: right; min-width: 4ch; font-weight: 600; }
+[data-package-progress] progress {
+  grid-column: 2 / -1;
+  width: 100%;
+  height: 5px;
+  border-radius: 6px;
+  overflow: hidden;
+  accent-color: var(--accent);
+}
+[data-package-progress] progress::-webkit-progress-bar { background: #e8e6f8; }
+[data-package-progress] progress::-webkit-progress-value { background: var(--accent); border-radius: 6px; }
+@media (max-width: 620px) {
+  [data-package-progress]:not([hidden]) { padding: 11px 12px; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; }
+  .package-progress-icon { display: none; }
+  .package-transfer { grid-area: 2 / 1 / 3 / -1; justify-content: space-between; }
+  .package-percent { grid-area: 1 / 2; }
+  [data-package-progress] progress { grid-column: 1 / -1; }
+}
 #store-drawer {
   --store-paper: #fcfbf8;
   --store-ink: #292636;

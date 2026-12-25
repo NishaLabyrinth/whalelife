@@ -21,6 +21,7 @@ import { bindNetworkSettings, networkSettingsContent } from "./network-settings.
 import { bindPluginUpdateCheck, checkPluginsButton, checkPluginsStatus } from "./plugin-updates.js";
 import { bindMarketplace, marketplaceButton } from "./marketplace.js";
 import { bindPluginTimeouts, pluginTimeoutsButton } from "./plugin-timeouts.js";
+import { bindPluginHibernation, pluginHibernationButton } from "./plugin-hibernation.js";
 
 const typeIcon = (type) =>
   type === "embedding" ? "vector" : type === "chat" ? "chat" : "sliders";
@@ -268,11 +269,12 @@ export function renderPlugins(app) {
   const cards = visiblePluginCards(app.state.status);
   return `<header class="page-heading plugin-hub-heading">
     <div><h1>插件管理</h1><p>${plugins.length} 个扩展插件${cards.length !== plugins.length ? ` · ${cards.length} 个入口` : ""}</p></div>
-    <div class="plugin-heading-actions">${pluginTimeoutsButton()}${marketplaceButton()}${checkPluginsButton(app.state)}
+    <div class="plugin-heading-actions">${pluginHibernationButton()}${pluginTimeoutsButton()}${marketplaceButton()}${checkPluginsButton(app.state)}
       <a class="btn primary store-launch" href="#market" aria-haspopup="dialog" aria-controls="store-drawer">${icon("cube")}插件商店</a></div>
   </header>
   <section id="marketplace-panel" class="panel" aria-label="AI 商店权限" hidden></section>
   <section id="installed-plugins" aria-label="已安装插件">
+    <div data-package-progress hidden></div>
     ${checkPluginsStatus(app.state)}
     <div data-official-read-status role="status"></div>
     <div class="plugin-grid">${cards.map(p => pluginCard(app.state.status, p, app.state)).join("")}</div>${plugins.length ? "" : '<div class="panel empty">尚未安装扩展插件</div>'}
@@ -288,6 +290,7 @@ export function bindPlugins(app) {
   bindPluginActions(app);
   bindPluginUpdateCheck(app, app.content);
   bindPluginTimeouts(app);
+  bindPluginHibernation(app);
   bindManagementIcons(app);
 }
 

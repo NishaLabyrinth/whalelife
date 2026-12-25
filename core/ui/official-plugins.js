@@ -4,6 +4,7 @@
  */
 import { api, escapeHTML as e } from "./api.js";
 import { clearCompletedUpdate, installedKey, renderManageUpdate } from "./plugin-updates.js";
+import { watchPackageProgress } from "./package-progress.js";
 
 const stepNames = { install: "安装", enable: "启用", reuse: "沿用", uninstall: "卸载", update: "更新" };
 export const officialBadge = '<span class="store-official-badge">官方</span>';
@@ -20,7 +21,8 @@ function upgradeLink(url) {
 function actionButton(state, plugin, action) {
   const install = action === "install";
   const verb = !install ? "卸载" : plugin.version ? "安装" : "查看安装条件";
-  const label = !install && state.removalPreview === plugin.runtimeId ? "核对中…" : state.officialBusy === plugin.id ? verb + "中…" : verb;
+  const running = state.officialBusy === plugin.id && (!state.packageProgress || state.packageProgress.action === action);
+  const label = !install && state.removalPreview === plugin.runtimeId ? "核对中…" : running ? verb + "中…" : verb;
   return `<button type="button" class="btn small ${install ? "tonal" : "official-remove"}" data-official-id="${e(plugin.id)}" data-official-action="${action}" aria-label="${e(verb + " " + plugin.name)}" ${state.officialBusy || state.removalPreview ? "disabled" : ""}>${label}</button>`;
 }
 
@@ -43,7 +45,7 @@ function removeButton(state, runtimeId) {
   const community = state?.communityManaged?.find(item => item.id === runtimeId);
   if (!community) return "";
   const pending = state.removalPreview === runtimeId;
-  const label = pending ? "核对中…" : state.officialBusy === runtimeId ? "卸载中…" : "卸载";
+  const label = pending ? "核对中…" : state.officialBusy === runtimeId && state.packageProgress?.action === "uninstall" ? "卸载中…" : "卸载";
   return `<button type="button" class="btn small official-remove" data-community-uninstall="${e(runtimeId)}" aria-label="卸载 ${e(community.name)}" ${state.officialBusy || state.removalPreview ? "disabled" : ""}>${label}</button>`;
 }
 
@@ -89,7 +91,7 @@ function paint(app) {
 }
 
 async function refresh(app, redraw = false) {
-  if (app.officialRead || app.state.officialBusy) return;
+  if (app.officialRead) return;
   const read = api("/api/official-plugins");
   app.officialRead = read;
   try {
@@ -143,7 +145,13 @@ async function readCommunityManage(app) {
 
 function openDialog(app, plugin, title, body, submit, label, danger) {
   const page = app.state.page, doc = app.content.ownerDocument;
-  app.dialog(title, body, submit, label, danger);
+  const backgroundError = error => {
+    if (doc.getElementById("store-drawer")?.open && !doc.getElementById("dialog")?.open)
+      app.dialog(title + "失败", `<p class="official-dialog-text">${e(error.message)}</p>`);
+    else app.toast(error.message, true);
+  };
+  const progress = submit ? '<div data-package-progress hidden></div>' : "";
+  app.dialog(title, body + progress, submit, label, danger, submit && backgroundError);
   doc.getElementById("dialog")?.addEventListener("close", () => {
     if (app.state.page !== page || (doc.activeElement?.isConnected && doc.activeElement !== doc.body)) return;
     const drawer = doc.getElementById("store-drawer");
@@ -166,10 +174,34 @@ function installSteps(plugin) {
   return `<ul class="official-plan">${steps.map(step => `<li><span>${e(stepNames[step.action])}</span><strong>${e(step.name || step.id)}</strong><small>v${e(step.version)}</small></li>`).join("")}${components.map(part => `<li><span>从上游下载并校验</span><strong>${e(part.name)}</strong><small>v${e(part.version)}</small></li>`).join("")}</ul>`;
 }
 
-async function apply(app, plugin, source = "official") {
+async function refreshAfterOperation(app, plugin, applied, source) {
   const { state, content } = app;
+  try { await app.refreshStatus(); } catch (error) { app.toast(error.message, true); }
+  state.officialBusy = null;
+  if (applied && (plugin.action === "update" || source === "community" && plugin.action === "uninstall"))
+    clearCompletedUpdate(app, plugin.id, source);
+  app.communityManageSnapshot = null;
+  state.communityManaged = null;
+  // Discard any pre-commit reads, including requests made while browsing during download.
+  app.officialRead = app.communityRead = null;
+  state.communityPlugins = null;
+  content.ownerDocument.getElementById("plugin-store")?.dispatchEvent(new Event("community-plans-invalidated"));
+  const workspace = content.querySelector(".plugin-workspace");
+  if (applied && plugin.action === "uninstall" && workspace?.dataset.runtimeId === plugin.runtimeId) {
+    state.officialPlugins = null;
+    state.recognizedRuntimeIds = null;
+    content.ownerDocument.defaultView.location.hash = "#plugins";
+  } else {
+    await refresh(app, true);
+    if (content.querySelector("[data-official-manage-slot]")) await readCommunityManage(app);
+  }
+}
+
+async function apply(app, plugin, source = "official") {
+  const { state } = app;
   if (state.officialBusy) throw Error("另一个插件操作正在进行。");
   state.officialBusy = plugin.id;
+  app.packageMonitor?.start(plugin);
   app.officialRead = null;
   paint(app);
   let applied = false;
@@ -184,25 +216,8 @@ async function apply(app, plugin, source = "official") {
     applied = true;
     app.toast(result.message);
   } finally {
-    try { await app.refreshStatus(); } catch (error) { app.toast(error.message, true); }
-    state.officialBusy = null;
-    if (applied && (plugin.action === "update" || source === "community" && plugin.action === "uninstall"))
-      clearCompletedUpdate(app, plugin.id, source);
-    app.communityManageSnapshot = null;
-    state.communityManaged = null;
-    // Installing or enabling a dependency changes the plan for other entries too.
-    state.communityPlugins = null;
-    app.communityRead = null;
-    content.ownerDocument.getElementById("plugin-store")?.dispatchEvent(new Event("community-plans-invalidated"));
-    const workspace = content.querySelector(".plugin-workspace");
-    if (applied && plugin.action === "uninstall" && workspace?.dataset.runtimeId === plugin.runtimeId) {
-      state.officialPlugins = null;
-      state.recognizedRuntimeIds = null;
-      content.ownerDocument.defaultView.location.hash = "#plugins";
-    } else {
-      await refresh(app, true);
-      if (content.querySelector("[data-official-manage-slot]")) await readCommunityManage(app);
-    }
+    app.packageMonitor?.finish();
+    await refreshAfterOperation(app, plugin, applied, source);
   }
 }
 
@@ -229,7 +244,7 @@ export async function confirmPluginUpdate(app, entry, update, stillCurrent) {
     installSteps(plan);
   openDialog(app, entry, "确认更新 " + entry.name, body, async () => {
     if (!stillCurrent()) throw Error("更新计划已变化，请关闭并重新检查。");
-    try { await apply(app, { ...plan, action: "update" }, update.source); }
+    try { await apply(app, { ...plan, name: entry.name, action: "update" }, update.source); }
     catch (error) { throw Error(failureMessage(error)); }
   }, e(plan.label || "更新到 v" + plan.version));
 }
@@ -246,7 +261,7 @@ export function confirmCommunityInstall(app, entry, plugin, stillCurrent) {
     installSteps(plugin);
   openDialog(app, entry, "安装 " + entry.name, body, async () => {
     if (!stillCurrent()) throw Error("安装计划已变化，请关闭并重新查看。");
-    try { await apply(app, plugin, "community"); }
+    try { await apply(app, { ...plugin, name: entry.name }, "community"); }
     catch (error) { throw Error(failureMessage(error)); }
   }, e(plugin.buttonLabel || "确认安装"));
 }
@@ -338,8 +353,9 @@ async function handleClick(app, event) {
   const page = app.state.page;
   try { await apply(app, plugin); }
   catch (error) {
-    if (app.state.page === page) openDialog(app, plugin, verb + " " + plugin.name + "失败",
-      `<p class="official-dialog-text">${e(failureMessage(error))}</p>`);
+    if (app.state.page === page && !app.content.ownerDocument.getElementById("dialog")?.open)
+      openDialog(app, plugin, verb + " " + plugin.name + "失败",
+        `<p class="official-dialog-text">${e(failureMessage(error))}</p>`);
     else app.toast(failureMessage(error), true);
   }
 }
@@ -348,6 +364,7 @@ export function bindOfficialActions(app, root = app.content, readPlan = true) {
   // Delegate from either the management page or the open store.
   app.officialActionClick ??= event => handleClick(app, event);
   root.addEventListener("click", app.officialActionClick);
+  watchPackageProgress(app, () => paint(app), plugin => refreshAfterOperation(app, plugin, false));
   if (readPlan) void refresh(app);
 }
 

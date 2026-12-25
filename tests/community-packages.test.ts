@@ -3,10 +3,11 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdir, readFile, unlink, writeFile } from "node:fs/promises";
+import { link, mkdir, readFile, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
 import { CommunityPackages, installedCommunityPackages, type ReviewedCommunityEntry, type ReviewedCommunityRelease } from "../core/community-packages.ts";
+import { readPackageInstalls } from "../core/community-install-receipts.ts";
 import { Runtime } from "../core/runtime.ts";
 import { startWeb } from "../core/web.ts";
 import { temporaryDirectory } from "./temporary-directory.ts";
@@ -437,6 +438,276 @@ test("manual community upgrades verify a missing old archive before replacing an
     }
     assert.deepEqual(new Set(f.downloads),new Set([old.release.assetUrl,next.release.assetUrl]));
   }
+});
+
+test("a community approval cannot declare files outside its archive or create a receipt before verification", async t => {
+  const f = await fixture(t), sample = f.plugin("notes");
+  sample.release.mutableJson = ["editor-options.json"];
+  const manager = f.manager([sample.entry]);
+  await assert.rejects(manager.apply(await row(manager, "notes")), /JSON 配置/);
+  assert.equal(f.runtime.records.has("notes"), false);
+  assert.equal((await readPackageInstalls(f.root)).community.has("notes"), false);
+  await assert.rejects(readFile(join(f.root, "plugins/notes/index.ts")), {code:"ENOENT"});
+});
+
+test("社区旧回执补审只采纳同仓库、版本、平台和摘要的运行路径", async t => {
+  const f = await fixture(t), id = "photo", {entry, release} = f.plugin(id);
+  const install = f.manager([entry]);
+  await install.apply(await row(install, id));
+  const shots = join(f.root, "plugins", id, "shots");
+  await mkdir(shots);
+  await writeFile(join(shots, "old"), "saved");
+  const approved = {...release, runtimePaths:["shots"]};
+  const preview = async (review: ReviewedCommunityRelease, repository = entry.repository) =>
+    (await installedCommunityPackages(f.runtime, [{...entry, repository, verifiedReleases:[review]}])).preview(id);
+  const other = "https://github.com/other/photo";
+  const differentSource = await preview({...approved, assetUrl:approved.assetUrl.replace(entry.repository, other)}, other);
+  assert.ok(differentSource.removalBackup);
+  for (const mismatch of [{version:"1.0.1"}, {platform:process.platform === "win32" ? "linux" : "win32"},
+    {arch:process.arch === "arm64" ? "x64" : "arm64"}, {sha256:"e".repeat(64)}]) {
+    assert.ok((await preview({...approved, ...mismatch})).removalBackup);
+  }
+  const matched = await preview(approved, entry.repository + "/");
+  assert.equal(matched.action, "uninstall", matched.reason);
+  assert.equal(matched.removalBackup, undefined);
+  assert.equal(await readFile(join(shots, "old"), "utf8"), "saved");
+});
+
+test("社区重装不放过运行目录的未登记邻项、子插件同名文件及嵌套硬链接", async t => {
+  const f = await fixture(t), id = "viewer", sample = f.plugin(id);
+  sample.release.runtimePaths = ["desktop/logs", "desktop/window.json", "shots"];
+  const manager = f.manager([sample.entry]), dir = join(f.root, "plugins", id);
+  await mkdir(join(dir, "desktop/logs"), {recursive:true});
+  await writeFile(join(dir, "desktop/window.json"), "{}");
+  await mkdir(join(dir, "sub/demo"), {recursive:true});
+  for (const name of ["desktop/window.json.old", "desktop/config.json", "sub/demo/shots"]) {
+    const other = join(dir, name);
+    await writeFile(other, "foreign");
+    assert.equal((await row(manager, id)).action, "blocked");
+    await unlink(other);
+  }
+  const plan = await row(manager, id);
+  assert.equal(plan.action, "install", plan.reason);
+  const original = join(f.root, "outside.txt");
+  await writeFile(original, "keep");
+  await link(original, join(dir, "desktop/logs/latest"));
+  await assert.rejects(manager.apply(plan), /链接/);
+  assert.equal(f.runtime.records.has(id), false);
+  assert.equal(await readFile(original, "utf8"), "keep");
+  assert.equal((await readPackageInstalls(f.root)).community.has(id), false);
+  await assert.rejects(readFile(join(dir, "index.ts")), {code:"ENOENT"});
+});
+
+test("社区独立子插件的运行路径在依次卸载子包和父包、重新安装父子包后留在原处", async t => {
+  const f = await fixture(t), parent = f.plugin("canvas"), child = f.plugin("canvas/capture","1.0.0",{deps:{canvas:"1.0.0"}});
+  child.release.runtimePaths = ["shots"];
+  const entries = [parent.entry,child.entry];
+  const install = async (id: string) => {
+    const store = f.manager(entries), plan = await row(store,id);
+    assert.equal(plan.action,"install",plan.reason);
+    await store.apply(plan);
+    assert.equal(f.runtime.records.get(id)?.status,"active");
+  };
+  await install(parent.entry.id);
+  await install(child.entry.id);
+  const base = join(f.root,"plugins/canvas"), shots = join(base,"sub/capture/shots");
+  await mkdir(shots);
+  const path = join(shots,"saved.png"), bytes = Buffer.from([137,80,78,71,45,255]);
+  await writeFile(path,bytes);
+  f.assets.clear();
+  for (const id of [child.entry.id,parent.entry.id]) {
+    const local = await installedCommunityPackages(f.runtime,[]), removal = await local.preview(id);
+    assert.equal(removal.action,"uninstall",removal.reason);
+    assert.equal(removal.removalBackup,undefined);
+    await local.apply(id,removal.planKey);
+    assert.equal(f.runtime.records.has(id),false);
+    assert.deepEqual(await readFile(path),bytes);
+  }
+  await assert.rejects(readFile(join(base,"sub/capture/index.ts")),{code:"ENOENT"});
+  await assert.rejects(readFile(join(base,"index.ts")),{code:"ENOENT"});
+  await install(parent.entry.id);
+  assert.deepEqual(await readFile(path),bytes);
+  await install(child.entry.id);
+  assert.deepEqual(await readFile(path),bytes);
+  assert.deepEqual(f.downloads,[parent.release.assetUrl,child.release.assetUrl]);
+});
+
+test("社区运行路径只按旧版同摘要补审，禁止新版倒认旧目录或放行相似名称", async t => {
+  const f = await fixture(t), id = "capture", runtimePaths = ["shots"];
+  const old = f.plugin(id), next = f.plugin(id,"1.1.0");
+  next.release.runtimePaths = runtimePaths;
+  const install = f.manager([old.entry]);
+  await install.apply(await row(install,id));
+  const dir = join(f.root,"plugins",id);
+  await mkdir(join(dir,"shots"));
+  const shot = join(dir,"shots/image.png");
+  const bytes = Buffer.from([137,80,78,71,0,255]);
+  await writeFile(shot,bytes);
+  const planFor = (previous: ReviewedCommunityRelease) =>
+    f.manager([{...next.entry,verifiedReleases:[next.release,previous]}]);
+  const preview = (manager: CommunityPackages) => manager.updatePlan(id,next.release.version);
+  assert.equal((await preview(planFor(old.release))).action,null);
+  assert.equal((await preview(planFor({...old.release,runtimePaths,sha256:"a".repeat(64)}))).action,null);
+  const update = planFor({...old.release,runtimePaths});
+  assert.equal((await row(update,id)).action,"installed");
+  const plan = await preview(update);
+  assert.equal(plan.action,"update",plan.reason);
+  const revised = planFor({...old.release,runtimePaths:["shots","logs"]});
+  assert.equal((await preview(revised)).action,"update");
+  await assert.rejects(revised.applyUpdate({id,version:next.release.version,planKey:plan.planKey}),{status:409});
+  const other = join(dir,"shots-old");
+  await writeFile(other,"unknown");
+  assert.equal((await preview(update)).action,null);
+  await assert.rejects(update.applyUpdate({id,version:next.release.version,planKey:plan.planKey}),{status:409});
+  assert.equal(await readFile(other,"utf8"),"unknown");
+  await unlink(other);
+  await writeFile(join(dir,"index.ts"),program + " // local code");
+  assert.equal((await preview(update)).action,null);
+  assert.deepEqual(f.downloads,[old.release.assetUrl]);
+  await writeFile(join(dir,"index.ts"),program);
+  const linked = join(dir,"shots/alias");
+  await link(shot, linked);
+  assert.equal((await preview(update)).action,null);
+  await assert.rejects(update.applyUpdate({id,version:next.release.version,planKey:plan.planKey}), /链接/);
+  await unlink(linked);
+  assert.deepEqual(await readFile(shot),bytes);
+  assert.equal(f.runtime.records.get(id)?.status,"active");
+  await update.applyUpdate({id,version:next.release.version,planKey:(await preview(update)).planKey});
+  assert.equal(f.runtime.records.get(id)?.manifest.version,next.release.version);
+  assert.deepEqual(await readFile(shot),bytes);
+  assert.deepEqual((await readPackageInstalls(f.root)).community.get(id)?.runtimePaths,runtimePaths);
+  assert.equal((await row(f.manager([next.entry]),id)).action,"installed");
+});
+
+test("社区运行路径在旧包撤下后沿用安装回执，离线卸载重装仍保留两版资料", async t => {
+  const f = await fixture(t), id = "capture", dir = join(f.root,"plugins",id);
+  const old = f.plugin(id), next = f.plugin(id,"1.1.0");
+  old.release.runtimePaths = ["shots"];
+  next.release.runtimePaths = ["desktop/.user-data","desktop/window.json"];
+  const install = f.manager([old.entry]);
+  await install.apply(await row(install,id));
+  await mkdir(join(dir,"shots"));
+  const snapshot = join(dir,"shots/old.png");
+  await writeFile(snapshot,"picture");
+  const manager = f.manager([next.entry]);
+  const plan = await manager.updatePlan(id,next.release.version);
+  assert.equal(plan.action,"update",plan.reason);
+  await manager.applyUpdate({id,version:next.release.version,planKey:plan.planKey});
+  const receipt = (await readPackageInstalls(f.root)).community.get(id)!;
+  assert.deepEqual(new Set(receipt.runtimePaths),new Set([...old.release.runtimePaths,...next.release.runtimePaths]));
+  await mkdir(join(dir,"desktop/.user-data"),{recursive:true});
+  const window = join(dir,"desktop/window.json"), profile = join(dir,"desktop/.user-data/session");
+  await writeFile(window,'{"width":570}');
+  await writeFile(profile,"profile");
+  const verify = async () => {
+    assert.equal(await readFile(snapshot,"utf8"),"picture");
+    assert.equal(await readFile(window,"utf8"),'{"width":570}');
+    assert.equal(await readFile(profile,"utf8"),"profile");
+  };
+  f.assets.clear();
+  assert.equal((await row(f.manager([next.entry]),id)).action,"installed");
+  const local = await installedCommunityPackages(f.runtime,[]);
+  const removal = await local.preview(id);
+  assert.equal(removal.action,"uninstall",removal.reason);
+  assert.equal(removal.removalBackup,undefined);
+  await local.apply(id,removal.planKey);
+  await verify();
+  assert.equal(f.runtime.records.has(id),false);
+  await assert.rejects(readFile(join(dir,"index.ts")),{code:"ENOENT"});
+  const repository = "https://github.com/different/capture";
+  const other = f.manager([{...next.entry,repository,installation:repository,verifiedReleases:[{
+    ...next.release, runtimePaths:receipt.runtimePaths, assetUrl:next.release.assetUrl.replace(next.entry.repository,repository),
+  }]}]);
+  assert.equal((await row(other,id)).action,"blocked");
+  const reinstall = f.manager([next.entry]);
+  const fresh = await row(reinstall,id);
+  assert.equal(fresh.action,"install",fresh.reason);
+  const receipts = join(f.root,"config/community-installs.json");
+  const saved = await readFile(receipts);
+  await writeFile(receipts, "invalid");
+  assert.equal((await row(reinstall,id)).action,"blocked");
+  await assert.rejects(reinstall.apply(fresh), {status:409});
+  await verify();
+  await writeFile(receipts,saved);
+  await reinstall.apply(fresh);
+  await verify();
+  assert.equal(f.runtime.records.get(id)?.status,"active");
+  assert.equal((await row(reinstall,id)).action,"installed");
+  assert.deepEqual(f.downloads,[old.release.assetUrl,next.release.assetUrl]);
+});
+
+test("a cold-cache JSON conflict leaves the running community plugin and its dependencies undisturbed", async t => {
+  const f = await fixture(t), id = "notes", file = "editor-options.json";
+  const old = f.plugin(id, "1.0.0", {extra:{[file]:'{"font":"A"}'}});
+  const next = f.plugin(id, "1.1.0", {extra:{[file]:'{"font":{"family":"B"}}'}});
+  old.release.mutableJson = [file];
+  next.release.mutableJson = [file];
+  const install = f.manager([old.entry]);
+  await install.apply(await row(install, id));
+  const original = await readPackageInstalls(f.root);
+  const path = join(f.root, "plugins", id, file), local = '{ "font":"custom" }';
+  await writeFile(path, local);
+  const manager = f.manager([{...next.entry, verifiedReleases:[next.release, old.release]}]);
+  const plan = await manager.updatePlan(id, next.release.version);
+  assert.equal(plan.action, "update", plan.reason);
+  assert.deepEqual(f.downloads, [old.release.assetUrl]);
+  const stop = t.mock.method(f.runtime, "stop");
+  await assert.rejects(manager.applyUpdate({id, version:next.release.version, planKey:plan.planKey}), /冲突.*editor-options\.json/);
+  assert.equal(stop.mock.callCount(), 0);
+  assert.equal(f.runtime.records.get(id)!.status, "active");
+  assert.equal(await readFile(path, "utf8"), local);
+  assert.deepEqual(await readPackageInstalls(f.root), original);
+  assert.deepEqual(f.downloads, [old.release.assetUrl, next.release.assetUrl]);
+  assert.equal((await manager.updatePlan(id, next.release.version)).action, null);
+});
+
+test("an exact community review can supplement a legacy receipt and the new receipt survives a delisted old version", async t => {
+  const f = await fixture(t), id = "notes", name = "editor-options.json", mutableJson = [name];
+  const archive = (version: string, defaults: object) =>
+    f.plugin(id, version, {extra:{[name]:JSON.stringify(defaults)}});
+  const old = archive("1.0.0", {font:"A", size:10});
+  const install = f.manager([old.entry]);
+  await install.apply(await row(install, id));
+  const receipt = async () => (await readPackageInstalls(f.root)).community.get(id)!;
+  assert.equal((await receipt()).mutableJson, undefined);
+  const path = join(f.root, "plugins", id, name);
+  await writeFile(path, JSON.stringify({font:"custom", size:10}));
+  const next = archive("1.1.0", {font:"B", size:12, wrap:true});
+  next.release.mutableJson = mutableJson;
+  const reviews = (previous: ReviewedCommunityRelease) =>
+    f.manager([{...next.entry, verifiedReleases:[next.release, previous]}]);
+  const update = async (manager: CommunityPackages) => manager.updatePlan(id, next.release.version);
+  assert.equal((await update(reviews(old.release))).planKey, "");
+  assert.equal((await update(reviews({...old.release, sha256:"f".repeat(64), mutableJson}))).planKey, "");
+  const manager = reviews({...old.release, mutableJson});
+  assert.equal((await row(manager, id)).action, "installed");
+  const plan = await update(manager);
+  assert.equal(plan.action, "update", plan.reason);
+  const entryPoint = join(f.root, "plugins", id, "index.ts");
+  await writeFile(entryPoint, program + " // locally edited");
+  assert.equal((await update(manager)).planKey, "");
+  await writeFile(entryPoint, program);
+  const edited = {font:"revised", size:10};
+  await writeFile(path, JSON.stringify(edited));
+  await assert.rejects(manager.applyUpdate({id, version:next.release.version, planKey:plan.planKey}), {status:409});
+  assert.deepEqual(f.downloads, [old.release.assetUrl]);
+  assert.deepEqual(JSON.parse(await readFile(path, "utf8")), edited);
+  const refreshed = await update(manager);
+  assert.equal(refreshed.action, "update", refreshed.reason);
+  await manager.applyUpdate({id, version:next.release.version, planKey:refreshed.planKey});
+  assert.deepEqual(JSON.parse(await readFile(path, "utf8")), {font:"revised", size:12, wrap:true});
+  assert.deepEqual((await receipt()).mutableJson, mutableJson);
+  assert.equal((await receipt()).sha256, next.release.sha256);
+  const later = archive("1.2.0", {font:"C", size:14, wrap:true});
+  later.release.mutableJson = mutableJson;
+  const revoked = f.manager([{...later.entry, verifiedReleases:[later.release, {...next.release, mutableJson:[]}]}]);
+  assert.equal((await revoked.updatePlan(id, later.release.version)).planKey, "");
+  const latest = f.manager([later.entry]);
+  const again = await latest.updatePlan(id, later.release.version);
+  assert.equal(again.action, "update", again.reason);
+  await latest.applyUpdate({id, version:later.release.version, planKey:again.planKey});
+  assert.deepEqual(JSON.parse(await readFile(path, "utf8")), {font:"revised", size:14, wrap:true});
+  assert.deepEqual(f.downloads, [old.release.assetUrl, next.release.assetUrl, later.release.assetUrl]);
 });
 
 test("pin a dependency's reviewed version; reuse or explicitly enable it and restore its old state after failed activation", async t => {

@@ -10,6 +10,7 @@ import { WebClientDisconnectedError } from "./web-errors.ts";
 
 export type PluginHttpEndpoint = { port: number; token: string };
 export interface PluginHttpServer {
+  readonly busy: boolean;
   endpoint: PluginHttpEndpoint;
   register(routeId: string, handler: PluginHandler): () => void;
   close(): Promise<void>;
@@ -235,6 +236,7 @@ export async function createPluginHttpServer(
   if (pluginSignal.aborted) { await close(); throw cancelled(pluginSignal.reason); }
   return {
     endpoint: { port: address.port, token },
+    get busy() { return pending.size > 0; },
     register(routeId, handler) {
       pluginSignal.throwIfAborted(); controller.signal.throwIfAborted();
       if (!routeName(routeId) || typeof handler !== "function") throw Error("插件页面路由无效");

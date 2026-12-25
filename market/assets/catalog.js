@@ -7,7 +7,7 @@ window.WHALELIFE_CATALOG = {
   "official": [
     {
       "id": "qq",
-      "version": "0.32.0",
+      "version": "0.32.1",
       "name": "QQ",
       "author": "iinukami 和贡献者",
       "description": "与白名单好友收发 QQ 私聊，支持视听理解的视频采样，并为插件提供私聊和授权群聊的文件发送接口。Windows x64 支持桌面接入，Linux x64 和 ARM64 需自备 OneBot v11 正向 WebSocket 服务。",
@@ -1069,17 +1069,69 @@ window.WHALELIFE_CATALOG = {
     },
     {
       "id": "peek",
-      "version": "0.1.9",
+      "version": "0.1.11",
       "name": "看屏",
       "author": "SSSSmallSlimeSmile",
-      "description": "按画面变化取帧，也可查看本地动图和图片。需要 Python 3、Pillow 和 NumPy。Linux 抓屏需 X11 和 mss，仅支持整屏。",
+      "description": "按画面变化取帧，也可查看本地动图和图片。需要 Python 3、Pillow 和 NumPy。Linux 抓屏需 X11 和 mss，仅支持整屏。旧宿主若提示 shots 目录归属，请先停用并备份旧截图，迁到 data/shots 时请勿覆盖已有文件。",
       "repository": "https://github.com/SSSSmallSlimeSmile/whalelife-plugin-peek",
-      "installation": "https://github.com/SSSSmallSlimeSmile/whalelife-plugin-peek/blob/c8edf9bf5283a181d496aeea4b1325018515d404/README.md",
+      "installation": "https://github.com/SSSSmallSlimeSmile/whalelife-plugin-peek/blob/a80c87eb1d3d028dc20b45f87183ca51b63cc8a9/README.md",
       "feedback": "https://github.com/SSSSmallSlimeSmile/whalelife-plugin-peek/issues",
       "dependencies": [],
       "collected": "2026-11-26",
       "stars": 0,
       "verifiedReleases": [
+        {
+          "version": "0.1.11",
+          "hostRange": "0.1.5",
+          "platform": "win32",
+          "arch": "x64",
+          "assetUrl": "https://github.com/SSSSmallSlimeSmile/whalelife-plugin-peek/releases/download/v0.1.11/peek-0.1.11.wlpkg.gz",
+          "sizeBytes": 116911,
+          "sha256": "2192aa845d5a133b6a06f47933ac76472def476a583a445d86667caa95810cf9",
+          "dependencies": {},
+          "runtimePaths": [
+            "shots"
+          ]
+        },
+        {
+          "version": "0.1.11",
+          "hostRange": "0.1.26",
+          "platform": "linux",
+          "arch": "x64",
+          "assetUrl": "https://github.com/SSSSmallSlimeSmile/whalelife-plugin-peek/releases/download/v0.1.11/peek-0.1.11.wlpkg.gz",
+          "sizeBytes": 116911,
+          "sha256": "2192aa845d5a133b6a06f47933ac76472def476a583a445d86667caa95810cf9",
+          "dependencies": {},
+          "runtimePaths": [
+            "shots"
+          ]
+        },
+        {
+          "version": "0.1.10",
+          "hostRange": "0.1.5",
+          "platform": "win32",
+          "arch": "x64",
+          "assetUrl": "https://github.com/SSSSmallSlimeSmile/whalelife-plugin-peek/releases/download/v0.1.10/peek-0.1.10.wlpkg.gz",
+          "sizeBytes": 116159,
+          "sha256": "b13e0e90ad39c02c823d1837a66549453dc57e8b1d764261a4205a4f972fa099",
+          "dependencies": {},
+          "runtimePaths": [
+            "shots"
+          ]
+        },
+        {
+          "version": "0.1.10",
+          "hostRange": "0.1.26",
+          "platform": "linux",
+          "arch": "x64",
+          "assetUrl": "https://github.com/SSSSmallSlimeSmile/whalelife-plugin-peek/releases/download/v0.1.10/peek-0.1.10.wlpkg.gz",
+          "sizeBytes": 116159,
+          "sha256": "b13e0e90ad39c02c823d1837a66549453dc57e8b1d764261a4205a4f972fa099",
+          "dependencies": {},
+          "runtimePaths": [
+            "shots"
+          ]
+        },
         {
           "version": "0.1.9",
           "hostRange": "0.1.5",
@@ -1088,7 +1140,10 @@ window.WHALELIFE_CATALOG = {
           "assetUrl": "https://github.com/SSSSmallSlimeSmile/whalelife-plugin-peek/releases/download/v0.1.9/peek-0.1.9.wlpkg.gz",
           "sizeBytes": 115558,
           "sha256": "80d0f982307daa6170bc4109389ab760b1ea78726791786c4a586c3304ea5d05",
-          "dependencies": {}
+          "dependencies": {},
+          "runtimePaths": [
+            "shots"
+          ]
         },
         {
           "version": "0.1.9",
@@ -1098,7 +1153,10 @@ window.WHALELIFE_CATALOG = {
           "assetUrl": "https://github.com/SSSSmallSlimeSmile/whalelife-plugin-peek/releases/download/v0.1.9/peek-0.1.9.wlpkg.gz",
           "sizeBytes": 115558,
           "sha256": "80d0f982307daa6170bc4109389ab760b1ea78726791786c4a586c3304ea5d05",
-          "dependencies": {}
+          "dependencies": {},
+          "runtimePaths": [
+            "shots"
+          ]
         },
         {
           "version": "0.1.7",
@@ -1108,7 +1166,10 @@ window.WHALELIFE_CATALOG = {
           "assetUrl": "https://github.com/SSSSmallSlimeSmile/whalelife-plugin-peek/releases/download/v0.1.7/peek-0.1.7.wlpkg.gz",
           "sizeBytes": 89463,
           "sha256": "a4c167813e076ada5b9dcb53041a4803d5453bbca2020f38a2d49eb97ba0b494",
-          "dependencies": {}
+          "dependencies": {},
+          "runtimePaths": [
+            "shots"
+          ]
         }
       ],
       "icon": "assets/community-icons/fad2750603b795d191b3a5dcdfd01b42f49f129b777aee8d18e385e9fccd28ac.png"
@@ -1462,16 +1523,46 @@ window.WHALELIFE_CATALOG = {
     {
       "id": "qqbot",
       "name": "QQ 官方机器人",
-      "version": "0.0.10",
+      "version": "0.0.11",
       "author": "YlovexLN",
       "description": "通过 QQ 开放平台 Bot API v2 接入单聊与群聊，在控制台配置凭证、分段发送和白名单。",
       "repository": "https://github.com/YlovexLN/whalelife-plugin-qqbot",
-      "installation": "https://github.com/YlovexLN/whalelife-plugin-qqbot/blob/f80b41fbd73199ea1b0feefc66c8e974aa172b72/README.md",
+      "installation": "https://github.com/YlovexLN/whalelife-plugin-qqbot/blob/bf443b19880341efb6d0e09c2047181272462d07/README.md",
       "feedback": "https://github.com/YlovexLN/whalelife-plugin-qqbot/issues",
       "dependencies": [],
       "collected": "2026-12-11",
       "stars": 1,
       "verifiedReleases": [
+        {
+          "version": "0.0.11",
+          "hostRange": "0.1.15",
+          "platform": "win32",
+          "arch": "x64",
+          "assetUrl": "https://github.com/YlovexLN/whalelife-plugin-qqbot/releases/download/v0.0.11/qqbot-0.0.11.wlpkg.gz",
+          "sizeBytes": 85879,
+          "sha256": "c4142677be766fa6a79459a78cf41d9064bda5c45b047ca1c818de3bdd9692de",
+          "dependencies": {}
+        },
+        {
+          "version": "0.0.11",
+          "hostRange": "0.1.15",
+          "platform": "linux",
+          "arch": "x64",
+          "assetUrl": "https://github.com/YlovexLN/whalelife-plugin-qqbot/releases/download/v0.0.11/qqbot-0.0.11.wlpkg.gz",
+          "sizeBytes": 85879,
+          "sha256": "c4142677be766fa6a79459a78cf41d9064bda5c45b047ca1c818de3bdd9692de",
+          "dependencies": {}
+        },
+        {
+          "version": "0.0.11",
+          "hostRange": "0.1.15",
+          "platform": "linux",
+          "arch": "arm64",
+          "assetUrl": "https://github.com/YlovexLN/whalelife-plugin-qqbot/releases/download/v0.0.11/qqbot-0.0.11.wlpkg.gz",
+          "sizeBytes": 85879,
+          "sha256": "c4142677be766fa6a79459a78cf41d9064bda5c45b047ca1c818de3bdd9692de",
+          "dependencies": {}
+        },
         {
           "version": "0.0.10",
           "hostRange": "0.1.15",
@@ -1697,16 +1788,46 @@ window.WHALELIFE_CATALOG = {
     {
       "id": "magpie",
       "name": "Magpie 网关",
-      "version": "0.0.2",
+      "version": "0.0.3",
       "author": "YlovexLN",
       "description": "连接 Magpie 网关，查看模型目录、诊断连接、搜索网页，并在对话中使用 MCP Hub 工具。",
       "repository": "https://github.com/YlovexLN/whalelife-plugin-magpie",
-      "installation": "https://github.com/YlovexLN/whalelife-plugin-magpie/blob/6f2804e8929a37f89c88b766369909d7c6f5be74/README.md",
+      "installation": "https://github.com/YlovexLN/whalelife-plugin-magpie/blob/17d32e633c6f3739ff3dc5b52a435deb82275914/README.md",
       "feedback": "https://github.com/YlovexLN/whalelife-plugin-magpie/issues",
       "dependencies": [],
       "collected": "2026-12-14",
       "stars": 0,
       "verifiedReleases": [
+        {
+          "version": "0.0.3",
+          "hostRange": "0.1.20",
+          "platform": "win32",
+          "arch": "x64",
+          "assetUrl": "https://github.com/YlovexLN/whalelife-plugin-magpie/releases/download/v0.0.3/magpie-0.0.3.wlpkg.gz",
+          "sizeBytes": 56969,
+          "sha256": "09430f9458cbcb48d77062a714363d7d3e37b65f547bece5cad8efc53535d99e",
+          "dependencies": {}
+        },
+        {
+          "version": "0.0.3",
+          "hostRange": "0.1.20",
+          "platform": "linux",
+          "arch": "x64",
+          "assetUrl": "https://github.com/YlovexLN/whalelife-plugin-magpie/releases/download/v0.0.3/magpie-0.0.3.wlpkg.gz",
+          "sizeBytes": 56969,
+          "sha256": "09430f9458cbcb48d77062a714363d7d3e37b65f547bece5cad8efc53535d99e",
+          "dependencies": {}
+        },
+        {
+          "version": "0.0.3",
+          "hostRange": "0.1.20",
+          "platform": "linux",
+          "arch": "arm64",
+          "assetUrl": "https://github.com/YlovexLN/whalelife-plugin-magpie/releases/download/v0.0.3/magpie-0.0.3.wlpkg.gz",
+          "sizeBytes": 56969,
+          "sha256": "09430f9458cbcb48d77062a714363d7d3e37b65f547bece5cad8efc53535d99e",
+          "dependencies": {}
+        },
         {
           "version": "0.0.2",
           "hostRange": "0.1.20",
@@ -1774,7 +1895,7 @@ window.WHALELIFE_CATALOG = {
       "name": "双人跑团",
       "version": "0.2.15",
       "author": "SSSSmallSlimeSmile",
-      "description": "在游戏平台与当前人格合作跑团，支持导入和分享世界包。改过裁判或开桌设置、切换世界或剧本后，商店可能暂停升级。请保留设置和存档。",
+      "description": "在游戏平台与当前人格合作跑团，支持导入和分享世界包。旧版 WhaleLife 可能在更改裁判或开桌设置后暂停升级，遇到提示请先更新 WhaleLife。",
       "repository": "https://github.com/SSSSmallSlimeSmile/whalelife-game-duo-rpg",
       "installation": "https://github.com/SSSSmallSlimeSmile/whalelife-game-duo-rpg/blob/b1cbd3abaa2bf84523356e7d956a4120188d8d15/README.md#安装",
       "feedback": "https://github.com/SSSSmallSlimeSmile/whalelife-game-duo-rpg/issues",
@@ -1794,7 +1915,11 @@ window.WHALELIFE_CATALOG = {
           "sha256": "f36c636a4cf182d779390e776063e5d432b5ac889424774ee51f2694de07deb7",
           "dependencies": {
             "games": "0.1.15"
-          }
+          },
+          "mutableJson": [
+            "game-settings.json",
+            "gm-settings.json"
+          ]
         },
         {
           "version": "0.2.15",
@@ -1806,7 +1931,11 @@ window.WHALELIFE_CATALOG = {
           "sha256": "f36c636a4cf182d779390e776063e5d432b5ac889424774ee51f2694de07deb7",
           "dependencies": {
             "games": "0.1.15"
-          }
+          },
+          "mutableJson": [
+            "game-settings.json",
+            "gm-settings.json"
+          ]
         },
         {
           "version": "0.2.15",
@@ -1818,7 +1947,11 @@ window.WHALELIFE_CATALOG = {
           "sha256": "f36c636a4cf182d779390e776063e5d432b5ac889424774ee51f2694de07deb7",
           "dependencies": {
             "games": "0.1.15"
-          }
+          },
+          "mutableJson": [
+            "game-settings.json",
+            "gm-settings.json"
+          ]
         },
         {
           "version": "0.2.13",
@@ -1830,7 +1963,11 @@ window.WHALELIFE_CATALOG = {
           "sha256": "f8e66bcee316d4315ac6653bbb08235ba2c16c6c02624957fe414db8e8556270",
           "dependencies": {
             "games": "0.1.15"
-          }
+          },
+          "mutableJson": [
+            "game-settings.json",
+            "gm-settings.json"
+          ]
         },
         {
           "version": "0.2.13",
@@ -1842,7 +1979,11 @@ window.WHALELIFE_CATALOG = {
           "sha256": "f8e66bcee316d4315ac6653bbb08235ba2c16c6c02624957fe414db8e8556270",
           "dependencies": {
             "games": "0.1.15"
-          }
+          },
+          "mutableJson": [
+            "game-settings.json",
+            "gm-settings.json"
+          ]
         },
         {
           "version": "0.2.13",
@@ -1854,7 +1995,11 @@ window.WHALELIFE_CATALOG = {
           "sha256": "f8e66bcee316d4315ac6653bbb08235ba2c16c6c02624957fe414db8e8556270",
           "dependencies": {
             "games": "0.1.15"
-          }
+          },
+          "mutableJson": [
+            "game-settings.json",
+            "gm-settings.json"
+          ]
         },
         {
           "version": "0.2.12",
@@ -2356,9 +2501,39 @@ window.WHALELIFE_CATALOG = {
       "dependencies": [],
       "collected": "2026-12-20",
       "stars": 0,
-      "version": "0.4.22",
-      "installation": "https://github.com/xueheyezi/whalelife-plugin-whale-song/blob/55960c144645db911bd11b9595d7f04a2be54365/README.md",
+      "version": "0.4.30",
+      "installation": "https://github.com/xueheyezi/whalelife-plugin-whale-song/blob/dd8edac35a964827b06e42cf8a4a85a9e5c031cd/README.md",
       "verifiedReleases": [
+        {
+          "version": "0.4.30",
+          "hostRange": "0.1.29",
+          "platform": "win32",
+          "arch": "x64",
+          "assetUrl": "https://github.com/xueheyezi/whalelife-plugin-whale-song/releases/download/v0.4.30/whale-song-0.4.30.wlpkg.gz",
+          "sizeBytes": 3566278,
+          "sha256": "47bf59f3ab32a2c4569426c49ac93aba9101502b3ab894d685ba7e96cd198b8f",
+          "dependencies": {}
+        },
+        {
+          "version": "0.4.30",
+          "hostRange": "0.1.29",
+          "platform": "linux",
+          "arch": "x64",
+          "assetUrl": "https://github.com/xueheyezi/whalelife-plugin-whale-song/releases/download/v0.4.30/whale-song-0.4.30.wlpkg.gz",
+          "sizeBytes": 3566278,
+          "sha256": "47bf59f3ab32a2c4569426c49ac93aba9101502b3ab894d685ba7e96cd198b8f",
+          "dependencies": {}
+        },
+        {
+          "version": "0.4.30",
+          "hostRange": "0.1.29",
+          "platform": "linux",
+          "arch": "arm64",
+          "assetUrl": "https://github.com/xueheyezi/whalelife-plugin-whale-song/releases/download/v0.4.30/whale-song-0.4.30.wlpkg.gz",
+          "sizeBytes": 3566278,
+          "sha256": "47bf59f3ab32a2c4569426c49ac93aba9101502b3ab894d685ba7e96cd198b8f",
+          "dependencies": {}
+        },
         {
           "version": "0.4.22",
           "hostRange": "0.1.29",
@@ -2577,17 +2752,27 @@ window.WHALELIFE_CATALOG = {
     },
     {
       "id": "home",
-      "version": "0.50.3",
+      "version": "0.57.0",
       "name": "家",
       "author": "51921hk",
       "description": "布置 3D 房间，为两位住户安排日程和穿搭，在客厅一起看电视。需要支持 WebGL 的桌面浏览器。",
       "repository": "https://github.com/51921hk/whalelife-plugin-home",
-      "installation": "https://github.com/51921hk/whalelife-plugin-home/blob/2d499dde65b489a6f3f90acc9cead6e39342038a/README.md",
+      "installation": "https://github.com/51921hk/whalelife-plugin-home/blob/8153674cd2c88b526054ea1485a103e6a15711e7/README.md",
       "feedback": "https://github.com/51921hk/whalelife-plugin-home/issues",
       "dependencies": [],
       "collected": "2026-12-21",
       "stars": 0,
       "verifiedReleases": [
+        {
+          "version": "0.57.0",
+          "hostRange": "0.1.27",
+          "platform": "win32",
+          "arch": "x64",
+          "assetUrl": "https://github.com/51921hk/whalelife-plugin-home/releases/download/v0.57.0/home-0.57.0.wlpkg.gz",
+          "sizeBytes": 1413837923,
+          "sha256": "d908c3e8941b6df63641eba2c2416648b74b90a066b8c1850f008a2da6376934",
+          "dependencies": {}
+        },
         {
           "version": "0.50.3",
           "hostRange": "0.1.27",
@@ -2706,6 +2891,36 @@ window.WHALELIFE_CATALOG = {
         }
       ],
       "icon": "assets/community-icons/4a1514c64ab724d1faacbd5110fe40cd8e97a550185066bea27bf831ca97753b.png"
+    },
+    {
+      "id": "dafeiyu",
+      "version": "0.12.0",
+      "name": "鲸语·桌宠",
+      "author": "zzs-awa",
+      "description": "桌面立绘、气泡和文字对话，记忆与会话保存在 WhaleLife。首次启用从 GitHub 下载约 151 MiB 的 Electron。旧版若提示无法确认目录归属，请先更新 WhaleLife。",
+      "repository": "https://github.com/zzs-awa/projects",
+      "installation": "https://github.com/zzs-awa/projects/blob/d388d94ca50db6edb1af090887bf9d558c79877d/README.md",
+      "feedback": "https://github.com/zzs-awa/projects/issues",
+      "dependencies": [],
+      "collected": "2026-12-24",
+      "stars": 0,
+      "verifiedReleases": [
+        {
+          "version": "0.12.0",
+          "hostRange": "0.1.17",
+          "platform": "win32",
+          "arch": "x64",
+          "assetUrl": "https://github.com/zzs-awa/projects/releases/download/v0.12.0/dafeiyu-0.12.0.wlpkg.gz",
+          "sizeBytes": 250448421,
+          "sha256": "ad91960a0870c950d113fbd7dd6ebc4ffb6dd9ce5d0704e3f4aaa20440222897",
+          "dependencies": {},
+          "runtimePaths": [
+            "desktop/.user-data",
+            "desktop/logs",
+            "desktop/window.json"
+          ]
+        }
+      ]
     }
   ]
 };

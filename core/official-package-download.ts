@@ -18,7 +18,15 @@ export interface OfficialAsset {
 
 const cdns = new Set(["https://release-assets.githubusercontent.com", "https://objects.githubusercontent.com"]);
 const redirects = new Set([301, 302, 303, 307, 308]);
-const pending = new Map<string, Promise<void>>();
+// Absolute network bytes for this package, not a delta. A retry replaces the failed
+// source's bytes. A verified cache hit contributes no bytes to the transfer.
+type DownloadEvent = {
+  stage: "downloading" | "verifying" | "cached" | "assembling";
+  receivedBytes: number;
+  totalBytes: number;
+};
+export type PackageDownloadProgress = (event: DownloadEvent) => void;
+const pending = new Map<string, { work: Promise<void>; subscribe: (observer?: PackageDownloadProgress) => void }>();
 
 function assetLocation(asset: OfficialAsset): URL {
   let repo: URL, url: URL;
@@ -64,17 +72,24 @@ async function openAsset(source: URL, signal: AbortSignal, github: boolean): Pro
 }
 
 type Fingerprint = Pick<OfficialAsset, "sha256" | "sizeBytes">;
-type Populate = (write: (chunk: Uint8Array) => Promise<void>, cache: string) => Promise<void>;
+type Write = (chunk: Uint8Array) => Promise<void>;
+type Populate = (write: Write, cache: string) => Promise<void>;
+// Assembling a local archive reports the input downloads, never the recompressed output.
+type Composition = { compose(write: Write, cache: string, report: PackageDownloadProgress): Promise<void> };
 type CacheExtension = ".wlpkg.gz" | ".inventory.json";
 
 // Only input/transfer failures can be repaired by changing sources. Filesystem failures are final.
 class TransferError extends Error {}
 
-async function populateCache(root: string, asset: Fingerprint, populate: Populate, extension: CacheExtension) {
+async function populateCache(root: string, asset: Fingerprint, populate: Populate | Composition,
+  extension: CacheExtension, report: PackageDownloadProgress) {
   const cache = (await directoryAt(root, ".artifacts/official-packages", true))!;
   const target = join(cache, asset.sha256 + extension);
   try {
-    if (await digestFile(target, asset.sizeBytes) === asset.sha256) return;
+    if (await digestFile(target, asset.sizeBytes) === asset.sha256) {
+      report({ stage: "cached", receivedBytes: 0, totalBytes: 0 });
+      return;
+    }
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
   }
@@ -96,12 +111,23 @@ async function populateCache(root: string, asset: Fingerprint, populate: Populat
     try {
       const hash = createHash("sha256");
       let bytes = 0;
-      await populate(async chunk => {
+      const write: Write = async chunk => {
         bytes += chunk.byteLength;
         if (bytes > asset.sizeBytes) throw new TransferError("发行包超出已验证大小。");
         hash.update(chunk);
         await file.writeFile(chunk);
-      }, cache);
+      };
+      if (typeof populate === "function") {
+        const totalBytes = asset.sizeBytes;
+        report({ stage: "downloading", receivedBytes: 0, totalBytes });
+        await populate(async chunk => {
+          await write(chunk);
+          report({ stage: "downloading", receivedBytes: bytes, totalBytes });
+        }, cache);
+        if (bytes === totalBytes) report({ stage: "verifying", receivedBytes: bytes, totalBytes });
+      } else {
+        await populate.compose(write, cache, report);
+      }
       if (bytes !== asset.sizeBytes) throw new TransferError("发行包不完整。");
       if (hash.digest("hex") !== asset.sha256) throw new TransferError("发行包 SHA-256 校验失败。");
     } finally {
@@ -117,25 +143,44 @@ async function populateCache(root: string, asset: Fingerprint, populate: Populat
 }
 
 /** Publish verified bytes under their content address, or reuse an already verified cache entry. */
-export async function ensureCachedPackage(root: string, asset: Fingerprint, populate: Populate,
-  extension: CacheExtension = ".wlpkg.gz"): Promise<void> {
-  return ensureFromSources(root, asset, [populate], extension);
+export async function ensureCachedPackage(root: string, asset: Fingerprint, populate: Populate | Composition,
+  extension: CacheExtension = ".wlpkg.gz", progress?: PackageDownloadProgress): Promise<void> {
+  return ensureFromSources(root, asset, [populate], extension, undefined, progress);
 }
 
-async function ensureFromSources(root: string, asset: Fingerprint, sources: Populate[],
-  extension: CacheExtension, shutdown?: AbortSignal): Promise<void> {
+async function ensureFromSources(root: string, asset: Fingerprint, sources: (Populate | Composition)[],
+  extension: CacheExtension, shutdown?: AbortSignal, progress?: PackageDownloadProgress): Promise<void> {
   if (!/^[a-f0-9]{64}$/.test(asset.sha256) || !Number.isSafeInteger(asset.sizeBytes) || asset.sizeBytes <= 0) {
     throw Error("官方发行包大小或 SHA-256 无效。");
   }
   const host = resolve(root);
   const key = join(host, asset.sha256 + extension);
   const previous = pending.get(key);
-  if (previous) return previous;
+  if (previous) {
+    previous.subscribe(progress);
+    return previous.work;
+  }
+  // Late callers share the transfer and immediately see its current byte count.
+  const observers = new Set<PackageDownloadProgress>();
+  let latest: DownloadEvent | undefined;
+  function notify(observer: PackageDownloadProgress, event: DownloadEvent) {
+    try { observer({ ...event }); } catch { /* Reporting must not interrupt a verified installation. */ }
+  }
+  function subscribe(observer?: PackageDownloadProgress) {
+    if (!observer) return;
+    observers.add(observer);
+    if (latest) notify(observer, latest);
+  }
+  function report(event: DownloadEvent) {
+    latest = event;
+    for (const observer of [...observers]) notify(observer, event);
+  }
+  subscribe(progress);
   // One shared operation, but a fresh file and hash for each source, even after a partial read.
   async function attempt() {
     for (const [index, populate] of sources.entries()) {
       shutdown?.throwIfAborted();
-      try { return await populateCache(host, asset, populate, extension); }
+      try { return await populateCache(host, asset, populate, extension, report); }
       catch (error) {
         shutdown?.throwIfAborted();
         if (!(error instanceof TransferError) || index === sources.length - 1) throw error;
@@ -144,13 +189,14 @@ async function ensureFromSources(root: string, asset: Fingerprint, sources: Popu
     throw Error("没有可用的发行包下载地址。");
   }
   const work = attempt();
-  pending.set(key, work);
+  pending.set(key, { work, subscribe });
   try { await work; }
   finally { pending.delete(key); }
 }
 
 /** Fetch only a release pinned by the local registry. Package files are unpacked separately by the installer. */
-export async function ensureOfficialPackage(root: string, asset: OfficialAsset, shutdown?: AbortSignal): Promise<void> {
+export async function ensureOfficialPackage(root: string, asset: OfficialAsset, shutdown?: AbortSignal,
+  progress?: PackageDownloadProgress): Promise<void> {
   shutdown?.throwIfAborted();
   const original = assetLocation(asset);
   const candidates = downloadCandidates(original);
@@ -198,5 +244,5 @@ export async function ensureOfficialPackage(root: string, asset: OfficialAsset, 
       controller.abort();
     }
   });
-  return ensureFromSources(root, asset, sources, ".wlpkg.gz", shutdown);
+  return ensureFromSources(root, asset, sources, ".wlpkg.gz", shutdown, progress);
 }

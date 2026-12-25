@@ -28,8 +28,9 @@ const previousLaunchers = [
   "3f75eb515e5ee4e08014e22d8182e3c241e1ef8d171ee3cc9c2d757e0391f876",
   "28c69e5d30a51a6ba32015b6ece18d3597226ac0b973e9d2a5f0ab7b545a6ac7",
   "a1d62d4217139236a6fbaedcd523740f8fa512062ee27d804ab663142618fafe",
+  "40b3f33a7bc4131f9b7a7aed73f6c8d3119c0020dfdd96b06fbd99d5b4920917",
 ];
-export const launcherBundleDigest = "40b3f33a7bc4131f9b7a7aed73f6c8d3119c0020dfdd96b06fbd99d5b4920917";
+export const launcherBundleDigest = "c3b999895ae21b8b7082c9639213c31f4e81fdd0982112b2151d10c97a71eea4";
 const supervisor = "host-supervisor.ts", child = "host-child.ts";
 const backupModule = "host-update-backup.ts";
 const backupRevisions = new Set([

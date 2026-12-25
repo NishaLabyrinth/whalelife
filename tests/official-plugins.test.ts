@@ -9,7 +9,7 @@ import { temporaryDirectory } from "./temporary-directory.ts";
 import { Runtime } from "../core/runtime.ts";
 import { OfficialPlugins, type PackageRelease } from "../core/official-plugins.ts";
 import { officialUpdateEntries } from "../core/official-update-registry.ts";
-import { recordCommunityInstalls } from "../core/community-install-receipts.ts";
+import { readPackageInstalls, recordCommunityInstalls } from "../core/community-install-receipts.ts";
 import {beginUpdateDependencies, recoverUpdateDependencies} from "../core/package-update-journal.ts";
 import {installOfficialFiles} from "../core/official-package-files.ts";
 import { startWeb } from "../core/web.ts";
@@ -151,6 +151,162 @@ test("a clean old host can update a manually installed official build using only
   assert.equal(f.runtime.records.get("surf")?.manifest.version,"1.1.0");
   assert.equal(await readFile(join(path,"settings.json"),"utf8"),'{"theme":"dark"}');
   assert.equal(requests, 2);
+});
+
+test("官方旧回执按已审清单补认设置，拒绝计划漂移，失败回退并保留停用状态", async t => {
+  const f = await fixture(t), file = "ui/options.json", mutableJson = [file];
+  const pack = async (version: string, data: object, code = "export function apply(){}") =>
+    f.create("demo", null, code, version, {}, {}, [[file, JSON.stringify(data)], ["fixed.json","{}"]]);
+  const old = await pack("1.0.0", {name:"默认", size:1});
+  const manager = new OfficialPlugins(f.runtime, [old.entry]);
+  await manager.apply((await manager.list()).plugins[0]);
+  const prior = (await readPackageInstalls(f.root)).official.get("demo")!;
+  assert.equal(prior.mutableJson, undefined);
+  const dir = join(f.root,"plugins/demo"), path = join(dir,file);
+  const local = '{ "name":"自定义", "size":1 }';
+  await writeFile(path, local);
+  const next = await pack("1.1.0", {name:"新默认", size:2, mode:"new"});
+  const target = {...next.entry.verifiedReleases[0], mutableJson};
+  const historical = {...old.entry.verifiedReleases[0], recognitionOnly:true, sha256:hash(old.inventory), mutableJson};
+  await writeFile(join(f.root,".artifacts/official-packages",historical.sha256 + ".inventory.json"), old.inventory);
+  const updates = (release: PackageRelease, previous: PackageRelease = historical) =>
+    new OfficialPlugins(f.runtime, [{...old.entry, verifiedReleases:[release,previous]}]);
+  const plan = (m: OfficialPlugins) => m.updatePlan("demo","1.1.0");
+  const available = updates(target);
+  assert.equal((await plan(updates({...target, mutableJson:[]}))).action, null);
+  assert.equal((await plan(updates(target, {...historical, mutableJson:[]}))).action, null);
+  const initial = await plan(available);
+  assert.equal(initial.action, "update", initial.reason);
+  await writeFile(path, '{"name":"再次修改","size":1}');
+  await assert.rejects(available.apply(initial), /重新确认|状态已变化/);
+  await writeFile(path, local);
+  await writeFile(join(dir,"fixed.json"), '{"change":true}');
+  assert.equal((await plan(available)).planKey, "");
+  await writeFile(join(dir,"fixed.json"), "{}");
+  await writeFile(join(dir,"index.ts"), "// local code");
+  assert.equal((await plan(available)).planKey, "");
+  await writeFile(join(dir,"index.ts"), old.files[1].bytes);
+  const incompatible = await pack("1.1.0", {name:{nested:"new"}, size:2});
+  const conflicting = updates({...incompatible.entry.verifiedReleases[0], mutableJson});
+  const preview = await plan(conflicting);
+  assert.equal(preview.action, null);
+  assert.match(preview.reason, /冲突.*options\.json/);
+  assert.equal(await readFile(path,"utf8"),local);
+  const broken = await pack("1.1.0", {name:"new",size:2}, 'export function apply(){throw Error("trial failed")}');
+  const trial = updates({...broken.entry.verifiedReleases[0], mutableJson});
+  await assert.rejects(trial.apply(await plan(trial)), /trial failed/);
+  assert.equal(f.runtime.records.get("demo").status,"active");
+  assert.equal(await readFile(path,"utf8"),local);
+  assert.deepEqual((await readPackageInstalls(f.root)).official.get("demo"),prior);
+  await f.runtime.action("demo","stop");
+  await available.apply(await plan(available));
+  assert.deepEqual(JSON.parse(await readFile(path,"utf8")), {name:"自定义",size:2,mode:"new"});
+  assert.equal(f.runtime.records.get("demo").status,"stopped");
+  assert.deepEqual((await readPackageInstalls(f.root)).official.get("demo")?.mutableJson,mutableJson);
+  assert.ok((await available.uninstallPlan("demo")).removalBackup, "modified settings require backed-up removal");
+});
+
+test("官方运行路径补审旧回执，试运行失败还原原件，停用升级保留运行数据并合并设置", async t => {
+  const f = await fixture(t), id = "desktop-test", dir = join(f.root,"plugins",id);
+  const runtimePaths = ["desktop/.user-data","desktop/logs","desktop/window.json"];
+  const file = "desktop/options.json", mutableJson = [file];
+  const pack = (version: string, body = "export function apply(){}") => f.create(id,null,body,version,{},{},[
+    ["desktop/page.html",version], [file,version === "1.0.0" ? '{"color":"blue"}' : '{"color":"red","zoom":2}'],
+  ]);
+  const old = await pack("1.0.0");
+  const legacy = new OfficialPlugins(f.runtime,[old.entry]);
+  await legacy.apply((await legacy.list()).plugins[0]);
+  const initialReceipt = (await readPackageInstalls(f.root)).official.get(id)!;
+  assert.equal(initialReceipt.runtimePaths,undefined);
+  const window = join(dir,"desktop/window.json"), profile = join(dir,"desktop/.user-data/Default/cache");
+  const log = join(dir,"desktop/logs/latest.log"), settings = join(dir,file);
+  await mkdir(join(dir,"desktop/.user-data/Default"),{recursive:true});
+  await mkdir(join(dir,"desktop/logs"));
+  const bytes = Buffer.from([0,255,34,48]);
+  await writeFile(profile,bytes);
+  await writeFile(window,'{ "x":17 }');
+  await writeFile(log,"before");
+  await writeFile(settings,'{"color":"gold"}');
+  const reviewed = {...old.entry.verifiedReleases[0],runtimePaths,mutableJson};
+  const manager = (pkg: typeof old, previous: PackageRelease = reviewed) => new OfficialPlugins(f.runtime,[{
+    ...pkg.entry,verifiedReleases:[{...pkg.entry.verifiedReleases[0],runtimePaths,mutableJson},previous],
+  }]);
+  const broken = await pack("1.1.0",`
+    import {writeFileSync} from "node:fs";
+    export function apply() {
+      writeFileSync(new URL("./desktop/window.json", import.meta.url), "{}");
+      writeFileSync(new URL("./desktop/.user-data/Default/cache", import.meta.url), "trial");
+      throw Error("failed after rewriting profile");
+    }`);
+  const trial = manager(broken);
+  const blocked = await manager(broken,{...reviewed,runtimePaths:[]}).updatePlan(id,"1.1.0");
+  assert.equal(blocked.action,null);
+  const plan = await trial.updatePlan(id,"1.1.0");
+  assert.equal(plan.action,"update",plan.reason);
+  await assert.rejects(trial.apply(plan), /failed after rewriting profile/);
+  assert.equal(f.runtime.records.get(id)?.status,"active");
+  assert.equal(f.runtime.records.get(id)?.manifest.version,"1.0.0");
+  assert.equal(await readFile(window,"utf8"),'{ "x":17 }');
+  assert.deepEqual(await readFile(profile),bytes);
+  assert.equal(await readFile(settings,"utf8"),'{"color":"gold"}');
+  assert.deepEqual((await readPackageInstalls(f.root)).official.get(id),initialReceipt);
+  await f.runtime.action(id,"stop");
+  const current = manager(await pack("1.1.0"));
+  const update = await current.updatePlan(id,"1.1.0");
+  assert.equal(update.action,"update",update.reason);
+  await writeFile(log,"latest");
+  await current.apply(update);
+  assert.equal(f.runtime.records.get(id)?.status,"stopped");
+  assert.equal(f.runtime.pluginState.enabled(id),false);
+  assert.deepEqual(JSON.parse(await readFile(settings,"utf8")),{color:"gold",zoom:2});
+  assert.equal(await readFile(window,"utf8"),'{ "x":17 }');
+  assert.deepEqual(await readFile(profile),bytes);
+  assert.equal(await readFile(log,"utf8"),"latest");
+  assert.equal(await readFile(join(dir,"desktop/page.html"),"utf8"),"1.1.0");
+  assert.deepEqual((await readPackageInstalls(f.root)).official.get(id)?.runtimePaths,runtimePaths);
+  assert.ok((await current.list()).recognizedRuntimeIds.includes(id));
+  const removal = await current.uninstallPlan(id);
+  assert.ok(removal.removalBackup,"edited JSON still needs a program backup");
+  const {backupPath} = await current.apply(removal);
+  assert.ok(backupPath);
+  assert.deepEqual(JSON.parse(await readFile(join(f.root,backupPath,"program",file),"utf8")),{color:"gold",zoom:2});
+  await assert.rejects(readFile(join(f.root,backupPath,"program/desktop/window.json")),{code:"ENOENT"});
+  assert.equal(await readFile(window,"utf8"),'{ "x":17 }');
+  assert.deepEqual(await readFile(profile),bytes);
+  await current.apply((await current.list()).plugins[0]);
+  assert.equal(f.runtime.records.get(id)?.status,"active");
+  assert.equal(await readFile(log,"utf8"),"latest");
+  assert.deepEqual(await readFile(profile),bytes);
+});
+
+test("官方运行路径不能抢占新旧发行包中的程序文件，预览即阻止切换", async t => {
+  const f = await fixture(t), id = "viewer", dir = join(f.root,"plugins",id);
+  const pack = (version: string, path: string) => f.create(id,null,"export function apply(){}",version,{},{},[[path,version]]);
+  const old = await pack("1.0.0","desktop/resources/app.html");
+  const manager = new OfficialPlugins(f.runtime,[old.entry]);
+  await manager.apply((await manager.list()).plugins[0]);
+  const next = await pack("1.1.0","shots/program.html");
+  const preview = (before: string[], after: string[]) => new OfficialPlugins(f.runtime,[{
+    ...next.entry, verifiedReleases:[{...next.entry.verifiedReleases[0],runtimePaths:after},
+      {...old.entry.verifiedReleases[0],runtimePaths:before}],
+  }]).updatePlan(id,"1.1.0");
+  assert.equal((await preview([],[])).action,"update");
+  assert.equal((await preview([],["desktop/resources"])).action,null);
+  assert.equal((await preview([],["desktop/resources/app.html/logs"])).action,null);
+  assert.equal((await preview([],["Desktop/logs"])).action,null);
+  const conflicting = new OfficialPlugins(f.runtime,[{...old.entry,
+    verifiedReleases:[{...old.entry.verifiedReleases[0],runtimePaths:["desktop/resources"]}]}]);
+  const removal = await conflicting.uninstallPlan(id);
+  assert.equal(removal.action,null,"a conflicting review must not omit program files from the removal backup");
+  assert.match(removal.reason,/运行数据路径.*冲突/);
+  await mkdir(join(dir,"shots"));
+  await writeFile(join(dir,"shots/local.png"),"snapshot");
+  const blocked = await preview(["shots"],[]);
+  assert.equal(blocked.action,null);
+  assert.equal(blocked.planKey,"");
+  assert.equal(await readFile(join(dir,"shots/local.png"),"utf8"),"snapshot");
+  assert.equal(await readFile(join(dir,"desktop/resources/app.html"),"utf8"),"1.0.0");
+  assert.equal(f.runtime.records.get(id)?.status,"active");
 });
 
 test("confirmed update previews missing dependencies, serializes concurrent requests and keeps a stopped target stopped", async t => {
@@ -415,7 +571,7 @@ async function isolatedManager(root: string, plugins: unknown[], installedBuilds
   const core = join(root, "core"), market = join(root, "market");
   await mkdir(core);
   await mkdir(join(market, "inventories"), { recursive: true });
-  for (const file of ["cache-advice.ts", "channel-history.ts", "channel-receipts.ts", "community-install-receipts.ts", "diagnostics.ts", "download-sources.ts", "instance-directory.ts", "log-output.ts", "logger.ts", "memory.ts", "model-config.ts", "model-connection.ts", "model-context.ts", "model-http.ts", "model-usage.ts", "network-proxy.ts", "official-package-download.ts", "official-package-files.ts", "official-plugins.ts", "optional-services.ts", "package-host-range.ts", "package-update-journal.ts", "plugin-api.ts", "plugin-compatibility.ts", "plugin-events.ts", "plugin-http-bridge.ts", "plugin-process.ts", "plugin-removal-files.ts", "plugin-removal-recovery.ts", "plugin-replacement-recovery.ts", "plugin-rpc.ts", "plugin-state.ts", "provenance.ts", "reasoning-compatibility.ts", "runtime.ts", "sender-profile.ts", "session-background.ts", "storage-errors.ts", "time.ts", "web-errors.ts"]) {
+  for (const file of ["cache-advice.ts", "channel-history.ts", "channel-receipts.ts", "community-install-receipts.ts", "diagnostics.ts", "download-sources.ts", "instance-directory.ts", "log-output.ts", "logger.ts", "memory.ts", "model-config.ts", "model-connection.ts", "model-context.ts", "model-http.ts", "model-usage.ts", "network-proxy.ts", "official-package-download.ts", "official-package-files.ts", "official-plugins.ts", "optional-services.ts", "package-host-range.ts", "package-mutable-json.ts", "package-update-journal.ts", "plugin-api.ts", "plugin-compatibility.ts", "plugin-events.ts", "plugin-http-bridge.ts", "plugin-process.ts", "plugin-removal-files.ts", "plugin-removal-recovery.ts", "plugin-replacement-recovery.ts", "plugin-rpc.ts", "plugin-state.ts", "provenance.ts", "reasoning-compatibility.ts", "runtime.ts", "sender-profile.ts", "session-background.ts", "storage-errors.ts", "time.ts", "web-errors.ts"]) {
     await copyFile(new URL("../core/" + file, import.meta.url), join(core, file));
   }
   await writeFile(join(market, "official-releases.json"), JSON.stringify({ plugins, installedBuilds }));
@@ -687,6 +843,71 @@ test("offline receipts retain host bounds and legacy receipts need verified comp
   assert.equal((await f.get("bilibili")).steps[0].action, "reuse");
 });
 
+test("package reads wait through activation and rollback while progress remains live", async t => {
+  const f = await fixture(t, true);
+  const {runtime} = f;
+  const load = runtime.loadPath.bind(runtime), stop = runtime.stop.bind(runtime);
+  let list: ReturnType<typeof f.manager.list> | undefined;
+  const observations: string[] = [];
+  const observe = () => {
+    const active = runtime.packageProgress.snapshot().active!;
+    assert.equal(active.id, "surf/bilibili");
+    assert.equal(active.action, "install");
+    assert.equal(active.bytesPerSecond, 0);
+    observations.push(active.phase);
+  };
+  t.mock.method(runtime, "loadPath", async (id: string) => {
+    if (id === "surf/bilibili") {
+      assert.equal(runtime.records.get("surf").status, "active");
+      observe();
+      list = f.manager.list().then(result => { observations.push("read"); return result; });
+      await new Promise(resolve => setImmediate(resolve));
+    }
+    return load(id);
+  });
+  t.mock.method(runtime, "stop", async (id: string) => {
+    if (id === "surf") observe();
+    return stop(id);
+  });
+  await assert.rejects(f.apply("bilibili"), /test initialization failure/);
+  assert.ok(list);
+  assert.deepEqual((await list).recognizedRuntimeIds, []);
+  assert.deepEqual(observations, ["applying", "rollback", "read"]);
+  assert.deepEqual(runtime.packageProgress.snapshot(), {active:null});
+});
+
+test("uninstall closes admission and drains active views before stopping a plugin", async t => {
+  const f = await fixture(t);
+  await f.apply("surf");
+  const plan = await f.get("surf");
+  const {runtime} = f;
+  const enter = runtime.beginPackageCommit.bind(runtime);
+  let started!: () => void, release!: () => void;
+  const ready = new Promise<void>(resolve => { started = resolve; });
+  const held = new Promise<void>(resolve => { release = resolve; });
+  t.mock.method(runtime, "beginPackageCommit", () => {
+    const finish = enter();
+    started();
+    return finish;
+  });
+  const early = runtime.managePackages(async () => {
+    await held;
+    return runtime.records.get("surf")?.status;
+  }, "read");
+  const uninstall = f.manager.apply(plan);
+  try {
+    await Promise.race([ready, uninstall]);
+    assert.ok(runtime.pendingPackageCommit);
+    assert.equal(runtime.packageProgress.snapshot().active?.action, "uninstall");
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(runtime.records.get("surf").status, "active");
+  } finally { release(); }
+  assert.equal(await early, "active");
+  await uninstall;
+  assert.deepEqual(runtime.packageProgress.snapshot(), {active:null});
+  assert.equal((await f.get("surf")).installed, false);
+});
+
 test("failed activation removes fresh packages and restores an existing disabled or active dependency", async t => {
   const f = await fixture(t, true);
   await assert.rejects(f.apply("bilibili"), (err: any) => /启用插件失败/.test(err.message) && err.rolledBack.length === 2);
@@ -766,6 +987,44 @@ test("official and community plugin operations require a logged-in same-origin c
     body: JSON.stringify({ id: "sample", action: "install", planKey: "a".repeat(64), assetUrl: "https://example.invalid/sample.gz" }),
   });
   assert.equal(suppliedAsset.status, 400);
+});
+
+test("console preset reads wait for a package commit but progress never waits for it", async t => {
+  const { runtime } = await fixture(t);
+  const web = await startWeb({web:{port:0}}, {channels:{}, logger:{info() {}, error() {}}}, runtime);
+  t.after(() => web.close());
+  const base = "http://127.0.0.1:" + (web.server.address() as {port:number}).port;
+  const login = await fetch(base + "/api/login", {method:"POST", body:"{}"});
+  const cookie = login.headers.get("set-cookie")!.split(";")[0];
+  await login.json();
+  const get = async (path: string) => {
+    const response = await fetch(base + path, {headers:{cookie}, signal:AbortSignal.timeout(5000)});
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+  let admitted!: () => void;
+  const waiting = new Promise<void>(resolve => { admitted = resolve; });
+  const manage = runtime.managePackages.bind(runtime);
+  t.mock.method(runtime, "managePackages", (...args: Parameters<Runtime["managePackages"]>) => {
+    const pending = manage(...args);
+    if (args[1] === "read") admitted();
+    return pending;
+  });
+  const presets = t.mock.method(runtime, "listModelPresets");
+  runtime.packageProgress.begin({id:"example", name:"example", action:"install"});
+  runtime.packageProgress.stage("rollback");
+  const finish = runtime.beginPackageCommit();
+  const response = get("/api/model-config/presets");
+  try {
+    await Promise.race([waiting, response]);
+    assert.equal((await get("/api/plugin-packages/progress")).active.phase, "rollback");
+    assert.equal(presets.mock.callCount(), 0);
+  } finally {
+    finish();
+    runtime.packageProgress.clear();
+  }
+  assert.deepEqual(await response, {presets:[]});
+  assert.equal(presets.mock.callCount(), 1);
 });
 
 test("graceful shutdown finishes an accepted package transaction before closing plugin services", async t => {

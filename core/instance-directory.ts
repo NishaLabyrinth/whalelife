@@ -13,15 +13,23 @@ export async function directoryIdentity(path: string) {
   return [info.dev, info.ino, info.birthtimeNs].join("/");
 }
 
+const shortWaits = [20, 40, 80, 160];
+// The plugin may have requested an external application's exit just before
+// returning from dispose. Only moving the live tree waits for it (6 s total).
+const exitWaits = [...shortWaits, 300, 400, ...Array<number>(10).fill(500)];
+
 // Only for a completed snapshot or a directory swap, never a replacement of an
 // existing destination. Another operation can take either name while waiting.
-export async function renameDirectory(from: string, to: string, expected: string) {
+export async function renameDirectory(from: string, to: string, expected: string, mode: "normal" | "stopped-plugin" = "normal") {
   const parent = dirname(to);
   const targetParent = await directoryIdentity(parent);
-  const waits = [20, 40, 80, 160];
+  const sourceParent = mode === "stopped-plugin" ? await directoryIdentity(dirname(from)) : undefined;
+  const waits = mode === "stopped-plugin" ? exitWaits : shortWaits;
   for (let attempt = 0; ; attempt++) {
     if (attempt && await directoryIdentity(parent) !== targetParent)
       throw Error("目标父目录已被替换，已停止操作：" + parent);
+    if (attempt && sourceParent && await directoryIdentity(dirname(from)) !== sourceParent)
+      throw Error("来源父目录已被替换，已停止操作：" + dirname(from));
     if (await directoryIdentity(from) !== expected) throw Error("待移动目录已被替换，已停止操作：" + from);
     const occupied = await lstat(to).catch((error: NodeJS.ErrnoException) => {
       if (error.code !== "ENOENT") throw error;
@@ -33,7 +41,7 @@ export async function renameDirectory(from: string, to: string, expected: string
     } catch (error: any) {
       if (!["EPERM", "EACCES", "EBUSY"].includes(error.code)) throw error;
       if (attempt === waits.length) {
-        error.message += "（目录改名已尝试 5 次，请检查文件占用或目录权限）";
+        error.message += "（目录改名已尝试 " + (attempt + 1) + " 次，请检查文件占用或目录权限）";
         throw error;
       }
       await delay(waits[attempt]);
