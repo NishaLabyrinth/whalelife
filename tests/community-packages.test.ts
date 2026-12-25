@@ -76,7 +76,13 @@ test("the web confirmation rejects a withdrawn or changed approval and cannot by
   const post = (route: string, body: unknown) => localFetch(origin+route,{method:"POST",
     headers:{cookie,origin,"content-type":"application/json"},body:JSON.stringify(body)});
   const input = {id:"notes",source:"community",version:"1.1.0"};
-  assert.equal((await post("/api/plugin-updates/preview",input)).status,409);
+  const stale = await post("/api/plugin-updates/preview",input);
+  assert.equal(stale.status,409);
+  assert.equal((await stale.json()).code,"PLUGIN_UPDATE_CHECK_REQUIRED");
+  const direct = await post("/api/plugin-updates/apply",{...input,planKey:"a".repeat(64)});
+  assert.equal(direct.status,409);
+  assert.equal((await direct.json()).code,undefined);
+  assert.ok(!f.downloads.includes(next.release.assetUrl));
   const check = await post("/api/plugin-updates/check",{});
   assert.equal((await check.json()).updates[0].latestVersion,"1.1.0");
   const preview = await (await post("/api/plugin-updates/preview",input)).json();
