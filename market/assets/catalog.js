@@ -1523,16 +1523,46 @@ window.WHALELIFE_CATALOG = {
     {
       "id": "qqbot",
       "name": "QQ 官方机器人",
-      "version": "0.0.10",
+      "version": "0.0.11",
       "author": "YlovexLN",
       "description": "通过 QQ 开放平台 Bot API v2 接入单聊与群聊，在控制台配置凭证、分段发送和白名单。",
       "repository": "https://github.com/YlovexLN/whalelife-plugin-qqbot",
-      "installation": "https://github.com/YlovexLN/whalelife-plugin-qqbot/blob/f80b41fbd73199ea1b0feefc66c8e974aa172b72/README.md",
+      "installation": "https://github.com/YlovexLN/whalelife-plugin-qqbot/blob/bf443b19880341efb6d0e09c2047181272462d07/README.md",
       "feedback": "https://github.com/YlovexLN/whalelife-plugin-qqbot/issues",
       "dependencies": [],
       "collected": "2026-12-11",
       "stars": 1,
       "verifiedReleases": [
+        {
+          "version": "0.0.11",
+          "hostRange": "0.1.15",
+          "platform": "win32",
+          "arch": "x64",
+          "assetUrl": "https://github.com/YlovexLN/whalelife-plugin-qqbot/releases/download/v0.0.11/qqbot-0.0.11.wlpkg.gz",
+          "sizeBytes": 85879,
+          "sha256": "c4142677be766fa6a79459a78cf41d9064bda5c45b047ca1c818de3bdd9692de",
+          "dependencies": {}
+        },
+        {
+          "version": "0.0.11",
+          "hostRange": "0.1.15",
+          "platform": "linux",
+          "arch": "x64",
+          "assetUrl": "https://github.com/YlovexLN/whalelife-plugin-qqbot/releases/download/v0.0.11/qqbot-0.0.11.wlpkg.gz",
+          "sizeBytes": 85879,
+          "sha256": "c4142677be766fa6a79459a78cf41d9064bda5c45b047ca1c818de3bdd9692de",
+          "dependencies": {}
+        },
+        {
+          "version": "0.0.11",
+          "hostRange": "0.1.15",
+          "platform": "linux",
+          "arch": "arm64",
+          "assetUrl": "https://github.com/YlovexLN/whalelife-plugin-qqbot/releases/download/v0.0.11/qqbot-0.0.11.wlpkg.gz",
+          "sizeBytes": 85879,
+          "sha256": "c4142677be766fa6a79459a78cf41d9064bda5c45b047ca1c818de3bdd9692de",
+          "dependencies": {}
+        },
         {
           "version": "0.0.10",
           "hostRange": "0.1.15",
@@ -1758,16 +1788,46 @@ window.WHALELIFE_CATALOG = {
     {
       "id": "magpie",
       "name": "Magpie 网关",
-      "version": "0.0.2",
+      "version": "0.0.3",
       "author": "YlovexLN",
       "description": "连接 Magpie 网关，查看模型目录、诊断连接、搜索网页，并在对话中使用 MCP Hub 工具。",
       "repository": "https://github.com/YlovexLN/whalelife-plugin-magpie",
-      "installation": "https://github.com/YlovexLN/whalelife-plugin-magpie/blob/6f2804e8929a37f89c88b766369909d7c6f5be74/README.md",
+      "installation": "https://github.com/YlovexLN/whalelife-plugin-magpie/blob/17d32e633c6f3739ff3dc5b52a435deb82275914/README.md",
       "feedback": "https://github.com/YlovexLN/whalelife-plugin-magpie/issues",
       "dependencies": [],
       "collected": "2026-12-14",
       "stars": 0,
       "verifiedReleases": [
+        {
+          "version": "0.0.3",
+          "hostRange": "0.1.20",
+          "platform": "win32",
+          "arch": "x64",
+          "assetUrl": "https://github.com/YlovexLN/whalelife-plugin-magpie/releases/download/v0.0.3/magpie-0.0.3.wlpkg.gz",
+          "sizeBytes": 56969,
+          "sha256": "09430f9458cbcb48d77062a714363d7d3e37b65f547bece5cad8efc53535d99e",
+          "dependencies": {}
+        },
+        {
+          "version": "0.0.3",
+          "hostRange": "0.1.20",
+          "platform": "linux",
+          "arch": "x64",
+          "assetUrl": "https://github.com/YlovexLN/whalelife-plugin-magpie/releases/download/v0.0.3/magpie-0.0.3.wlpkg.gz",
+          "sizeBytes": 56969,
+          "sha256": "09430f9458cbcb48d77062a714363d7d3e37b65f547bece5cad8efc53535d99e",
+          "dependencies": {}
+        },
+        {
+          "version": "0.0.3",
+          "hostRange": "0.1.20",
+          "platform": "linux",
+          "arch": "arm64",
+          "assetUrl": "https://github.com/YlovexLN/whalelife-plugin-magpie/releases/download/v0.0.3/magpie-0.0.3.wlpkg.gz",
+          "sizeBytes": 56969,
+          "sha256": "09430f9458cbcb48d77062a714363d7d3e37b65f547bece5cad8efc53535d99e",
+          "dependencies": {}
+        },
         {
           "version": "0.0.2",
           "hostRange": "0.1.20",
@@ -2441,9 +2501,39 @@ window.WHALELIFE_CATALOG = {
       "dependencies": [],
       "collected": "2026-12-20",
       "stars": 0,
-      "version": "0.4.22",
-      "installation": "https://github.com/xueheyezi/whalelife-plugin-whale-song/blob/55960c144645db911bd11b9595d7f04a2be54365/README.md",
+      "version": "0.4.30",
+      "installation": "https://github.com/xueheyezi/whalelife-plugin-whale-song/blob/dd8edac35a964827b06e42cf8a4a85a9e5c031cd/README.md",
       "verifiedReleases": [
+        {
+          "version": "0.4.30",
+          "hostRange": "0.1.29",
+          "platform": "win32",
+          "arch": "x64",
+          "assetUrl": "https://github.com/xueheyezi/whalelife-plugin-whale-song/releases/download/v0.4.30/whale-song-0.4.30.wlpkg.gz",
+          "sizeBytes": 3566278,
+          "sha256": "47bf59f3ab32a2c4569426c49ac93aba9101502b3ab894d685ba7e96cd198b8f",
+          "dependencies": {}
+        },
+        {
+          "version": "0.4.30",
+          "hostRange": "0.1.29",
+          "platform": "linux",
+          "arch": "x64",
+          "assetUrl": "https://github.com/xueheyezi/whalelife-plugin-whale-song/releases/download/v0.4.30/whale-song-0.4.30.wlpkg.gz",
+          "sizeBytes": 3566278,
+          "sha256": "47bf59f3ab32a2c4569426c49ac93aba9101502b3ab894d685ba7e96cd198b8f",
+          "dependencies": {}
+        },
+        {
+          "version": "0.4.30",
+          "hostRange": "0.1.29",
+          "platform": "linux",
+          "arch": "arm64",
+          "assetUrl": "https://github.com/xueheyezi/whalelife-plugin-whale-song/releases/download/v0.4.30/whale-song-0.4.30.wlpkg.gz",
+          "sizeBytes": 3566278,
+          "sha256": "47bf59f3ab32a2c4569426c49ac93aba9101502b3ab894d685ba7e96cd198b8f",
+          "dependencies": {}
+        },
         {
           "version": "0.4.22",
           "hostRange": "0.1.29",
@@ -2662,17 +2752,27 @@ window.WHALELIFE_CATALOG = {
     },
     {
       "id": "home",
-      "version": "0.50.3",
+      "version": "0.57.0",
       "name": "家",
       "author": "51921hk",
       "description": "布置 3D 房间，为两位住户安排日程和穿搭，在客厅一起看电视。需要支持 WebGL 的桌面浏览器。",
       "repository": "https://github.com/51921hk/whalelife-plugin-home",
-      "installation": "https://github.com/51921hk/whalelife-plugin-home/blob/2d499dde65b489a6f3f90acc9cead6e39342038a/README.md",
+      "installation": "https://github.com/51921hk/whalelife-plugin-home/blob/8153674cd2c88b526054ea1485a103e6a15711e7/README.md",
       "feedback": "https://github.com/51921hk/whalelife-plugin-home/issues",
       "dependencies": [],
       "collected": "2026-12-21",
       "stars": 0,
       "verifiedReleases": [
+        {
+          "version": "0.57.0",
+          "hostRange": "0.1.27",
+          "platform": "win32",
+          "arch": "x64",
+          "assetUrl": "https://github.com/51921hk/whalelife-plugin-home/releases/download/v0.57.0/home-0.57.0.wlpkg.gz",
+          "sizeBytes": 1413837923,
+          "sha256": "d908c3e8941b6df63641eba2c2416648b74b90a066b8c1850f008a2da6376934",
+          "dependencies": {}
+        },
         {
           "version": "0.50.3",
           "hostRange": "0.1.27",
