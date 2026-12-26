@@ -1168,6 +1168,7 @@ input.pref-toggle[type="checkbox"] {
 }
 .store-launch .icon { width: 21px; height: 21px; }
 .plugin-heading-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px; }
+dialog:has(#plugin-hibernation-options) { width: min(640px, calc(100vw - 32px)); }
 #plugin-hibernation-options { padding: 0; margin: 0; border: 0; min-inline-size: 0; }
 #plugin-hibernation-options .pref-row:first-child { padding-top: 0; }
 #plugin-hibernation-options .pref-row + .pref-row { border-block: 1px solid var(--line); margin-bottom: 16px; }
@@ -1175,11 +1176,28 @@ input.pref-toggle[type="checkbox"] {
 #plugin-hibernation-options details { margin-top: 12px; font-size: 13px; }
 #plugin-hibernation-options summary { cursor: pointer; }
 #plugin-hibernation-options > p:last-child { margin-top: 16px; }
-.hibernation-list { margin-top: 8px; max-height: 30vh; overflow: auto; }
-.hibernation-item { display: flex; align-items: center; gap: 10px; min-height: 40px; padding: 6px 0; border-bottom: 1px solid var(--line); font-size: 13px; overflow-wrap: anywhere; }
-.hibernation-item input { flex: none; }
-.hibernation-item code { color: var(--muted); font-size: 11px; }
-label.hibernation-item { cursor: pointer; }
+.hibernation-list { margin-top: 8px; max-height: 32vh; overflow: auto; }
+#plugin-hibernation-options .hibernation-filter { display: flex; align-items: center; gap: 10px; margin-top: 16px; }
+#plugin-hibernation-options .hibernation-filter h3 { margin: 0; flex: 1 1 auto; }
+#plugin-hibernation-search { flex: 0 1 200px; min-width: 0; padding: 6px 10px; font-size: 12px; }
+.hibernation-item[hidden] { display: none; }
+.hibernation-item { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 4px 14px; padding: 8px 4px; border-bottom: 1px solid var(--line); font-size: 13px; overflow-wrap: anywhere; }
+.hibernation-meta { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.hibernation-name { line-height: 1.35; }
+.hibernation-item code { color: var(--muted); font-size: 11px; margin-left: 4px; }
+.hibernation-always { display: inline-flex; align-items: center; gap: 5px; align-self: flex-start; font-size: 12px; color: var(--muted); cursor: pointer; }
+.hibernation-idle { display: flex; align-items: center; gap: 6px; justify-self: end; }
+.hibernation-idle select { width: 168px; max-width: 168px; }
+.hibernation-minutes { display: inline-flex; align-items: center; gap: 3px; font-size: 12px; color: var(--muted); }
+.hibernation-unit { font-size: 12px; color: var(--muted); }
+#plugin-hibernation-options .hibernation-idle input[type="number"] { width: 66px; text-align: right; }
+#plugin-hibernation-options .hibernation-idle input[type="number"]:disabled { opacity: .45; }
+@media (max-width: 560px) {
+  .hibernation-item { grid-template-columns: minmax(0, 1fr); }
+  .hibernation-idle { justify-self: start; }
+  #plugin-hibernation-options .hibernation-filter { flex-wrap: wrap; }
+  #plugin-hibernation-search { flex: 1 1 100%; }
+}
 .plugin-timeouts { min-width: 0; }
 .plugin-timeouts > .hint { margin: 0 0 12px; }
 .plugin-timeouts h3 { margin: 18px 0 4px; font-size: 13px; }

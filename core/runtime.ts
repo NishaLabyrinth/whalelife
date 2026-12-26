@@ -15,7 +15,7 @@ import { PluginState, validPluginId } from "./plugin-state.ts";
 import { PackageProgress } from "./package-progress.ts";
 import { PluginEvents } from "./plugin-events.ts";
 import { PluginProcess, pluginRuntimeOptions, type PluginRuntimeOptions } from "./plugin-process.ts";
-import { PluginHibernation, PluginWakeQueue, normalizeHibernation, type HibernationSettings } from "./plugin-hibernation.ts";
+import { PluginHibernation, PluginWakeQueue, normalizeHibernation, hibernationFromRuntime, effectiveIdleMinutes, pluginHibernationDeclaration, type HibernationSettings } from "./plugin-hibernation.ts";
 import { assertPluginCompatibility, PLUGIN_API_VERSION } from "./plugin-compatibility.ts";
 import { OptionalServices } from "./optional-services.ts";
 import { PersonaTransferRegistry } from "./persona-transfer.ts";
@@ -64,7 +64,7 @@ export class Runtime {
     this.root = root;
     this.logger = logger;
     this.processOptions = pluginRuntimeOptions(options);
-    this.hibernation = normalizeHibernation(options.hibernation);
+    this.hibernation = hibernationFromRuntime(options);
     this.optionalServices = new OptionalServices((record, name) => {
       let at = record;
       while (at && !at.local?.has(name)) at = at.parent;
@@ -96,8 +96,13 @@ export class Runtime {
       const active = record.status === "active" && !record.controller?.signal.aborted;
       const sleep: PluginHibernation | undefined = record.hibernator;
       const reason = !active ? "插件未运行" : !sleep ? "插件未声明支持休眠" : sleep.reason;
-      return { id: record.id as string, state: active ? (sleep?.state ?? "running") : "inactive",
-        eligible: !reason, reason, rssBytes: active ? (record.execution?.rssBytes ?? null) as number | null : null };
+      const id = record.id as string;
+      const pluginIdleMinutes = Number.isSafeInteger(record.hibernationIdleMinutes) ? record.hibernationIdleMinutes as number : null;
+      return { id, state: active ? (sleep?.state ?? "running") : "inactive",
+        eligible: !reason, reason, rssBytes: active ? (record.execution?.rssBytes ?? null) as number | null : null,
+        idleMinutes: effectiveIdleMinutes(this.hibernation, id, pluginIdleMinutes ?? undefined),
+        idleMode: this.hibernation.idleMinutesByPlugin[id]?.mode ?? "global",
+        pluginIdleMinutes };
     });
   }
   async setHibernation(settings: HibernationSettings) {
@@ -115,8 +120,9 @@ export class Runtime {
     await Promise.all([...this.records.values()].map(async record => {
       if (!record.hibernator || record.status !== "active" || settings.alwaysOn.includes(record.id)) return;
       try {
+        const idleMinutes = effectiveIdleMinutes(settings, record.id as string, record.hibernationIdleMinutes);
         await record.hibernator.collect(now, () => settings === this.hibernation && !this.packageCommit &&
-          !this.closing && record.status === "active", settings.idleMinutes * 60_000);
+          !this.closing && record.status === "active", idleMinutes * 60_000);
       } catch (error) {
         if (!record.controller.signal.aborted) this.logger.warn("插件休眠检查失败", { id: record.id, error });
       }
@@ -231,6 +237,7 @@ export class Runtime {
     assertPluginCompatibility(manifest);
     if (manifest.console?.groupChildren !== undefined && typeof manifest.console.groupChildren !== "boolean")
       throw Error("console.groupChildren 必须是布尔值");
+    pluginHibernationDeclaration(manifest.hibernation);
     if (manifest.depends !== undefined && (!Array.isArray(manifest.depends) || manifest.depends.some((name: any) => typeof name !== "string")))
       throw Error("插件依赖必须是服务名称数组");
     if (manifest.optionalDepends !== undefined && (!Array.isArray(manifest.optionalDepends) || manifest.optionalDepends.some((name: any) =>
@@ -318,7 +325,7 @@ export class Runtime {
       this.validateManifest(manifest, dir, id);
       const enabled = this.pluginState.enabled(id);
       const missing = (manifest.depends ?? []).filter((name: string) => this.lookup({ parent }, name) === undefined);
-      const blocked = parts.length > 1 && !["active", "loading"].includes(parent?.status)
+      const blocked = parts.length > 1 && (parent?.controller?.signal.aborted || !["active", "loading"].includes(parent?.status))
         ? "父插件未启用：" + parts.slice(0, -1).join("/")
         : missing.length ? "等待依赖：" + missing.join("、") : undefined;
       if (!enabled || blocked) {
@@ -692,8 +699,17 @@ export class Runtime {
           },
         });
       try {
+        // Revoke the whole instance tree synchronously. Process cleanup still runs
+        // in order, and stopping a child first detaches it from this parent.
+        const parentSignal: AbortSignal | undefined = parent?.controller?.signal;
+        if (parentSignal?.aborted) throw Error("父插件已停用");
+        parentSignal?.addEventListener("abort", () => controller.abort(Error("父插件已停用")), {
+          once: true, signal: controller.signal,
+        });
         let generation: AbortController | undefined;
-        if (isolated && manifest.hibernation === true) {
+        const hibernationDeclaration = pluginHibernationDeclaration(manifest.hibernation);
+        if (isolated && hibernationDeclaration) {
+          if (hibernationDeclaration.idleMinutes !== undefined) record.hibernationIdleMinutes = hibernationDeclaration.idleMinutes;
           const valid = () => !this.closing && !controller.signal.aborted && this.records.get(id) === record &&
             this.pluginState.enabled(id);
           record.hibernator = new PluginHibernation({

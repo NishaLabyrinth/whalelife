@@ -153,9 +153,30 @@ async function restorePluginUpdates(app) {
   }
 }
 
+export async function recheckPluginUpdate(app, entry, update) {
+  // Join a manual check. A failed check can leave old notices on screen.
+  const checked = await (app.pluginUpdateRead ?? loadPluginUpdates(app));
+  if (!checked) return false;
+  const current = storeUpdate(app.state, entry, update.source);
+  if (current && current.runtimeId === update.runtimeId && current.repository === update.repository &&
+      current.installedVersion === update.installedVersion && current.latestVersion === update.latestVersion) return true;
+  // The global toast is behind the modal store. Keep the result in its live status area.
+  app.state.pluginUpdateCheck.message = !current && checked.incomplete
+    ? "暂时无法核验这个插件的新版，请稍后重试。"
+    : "可用版本已变化，已刷新插件列表。请以当前显示的版本为准。";
+  paintCheckControls(app);
+  return false;
+}
+
 export async function loadPluginUpdates(app) {
+  if (app.pluginUpdateRead) return;
+  app.pluginUpdateRead = checkPluginUpdates(app);
+  try { return await app.pluginUpdateRead; }
+  finally { app.pluginUpdateRead = null; }
+}
+
+async function checkPluginUpdates(app) {
   const state = app.state;
-  if (state.pluginUpdateCheck?.pending) return;
   const check = { key: installedKey(state), pending: true, message: "" };
   state.pluginUpdateCheck = check;
   paintCheckControls(app);
@@ -167,6 +188,7 @@ export async function loadPluginUpdates(app) {
     check.incomplete = incomplete;
     check.message = updateSummary(state, updates, incomplete);
     paintUpdates(app);
+    return { updates, incomplete };
   } catch (error) {
     state.pluginUpdates = state.pluginUpdates?.filter(update => update.source !== "community") ?? [];
     paintUpdates(app);

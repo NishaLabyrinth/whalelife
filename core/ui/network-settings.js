@@ -23,16 +23,18 @@ function downloadHelp(mode) {
 }
 
 function savedSettings(data) {
-  return data?.settings ?? { enabled: false, url: "", no_proxy: "" };
+  return data?.settings ?? { enabled: false, url: "", no_proxy: "", direct_fallback: false };
 }
 function sameSettings(a, b) {
-  return a.enabled === b.enabled && a.url === b.url && a.no_proxy === b.no_proxy;
+  return a.enabled === b.enabled && a.url === b.url && a.no_proxy === b.no_proxy &&
+    (a.direct_fallback === true) === (b.direct_fallback === true);
 }
 function readDraft(panel) {
   return {
     enabled: panel.querySelector("#network-proxy-enabled")?.checked === true,
     url: panel.querySelector("#network-proxy-url")?.value?.trim() ?? "",
     no_proxy: panel.querySelector("#network-proxy-no-proxy")?.value?.trim() ?? "",
+    direct_fallback: panel.querySelector("#network-direct-fallback")?.checked === true,
     download_mode: panel.querySelector("#network-download-mode").value,
     mirror_url: panel.querySelector("#network-mirror-url").value.trim(),
   };
@@ -92,6 +94,11 @@ export function networkSettingsContent(app) {
     <input class="pref-input" id="network-proxy-no-proxy" type="text" spellcheck="false" autocomplete="off"
       placeholder="127.0.0.1,localhost" value="${e(settings.no_proxy)}" ${busy ? "disabled" : ""}>
   </div>
+  <div class="pref-row"><div class="pref-info">
+      <label class="pref-title" for="network-direct-fallback">公开下载在代理连不上时回退直连</label>
+      <small class="pref-description" id="network-direct-fallback-help">默认关闭。开启后，检查本体更新、读取商店目录和官方发行清单、下载公开文件时，如果代理连接失败，每个符合条件的请求可直连重试一次。模型列表、模型调用、带凭据的请求和其他普通请求仍按代理设置处理。原因不明的失败不会触发直连。</small></div>
+    <div class="pref-action"><input class="pref-toggle" id="network-direct-fallback" type="checkbox" role="switch" aria-label="公开下载回退直连" aria-describedby="network-direct-fallback-help"
+      ${settings.direct_fallback ? "checked" : ""} ${busy ? "disabled" : ""}></div></div>
   <div class="pref-detail">
     <div class="pref-inline-actions">
       <button type="button" class="btn small primary" data-proxy-save ${busy ? "disabled" : ""}>保存网络设置</button>

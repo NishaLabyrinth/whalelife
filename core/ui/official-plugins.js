@@ -3,7 +3,7 @@
  * Additional terms under AGPLv3 Section 7: see LICENSE-ADDITIONAL.
  */
 import { api, escapeHTML as e } from "./api.js";
-import { clearCompletedUpdate, installedKey, renderManageUpdate } from "./plugin-updates.js";
+import { clearCompletedUpdate, installedKey, recheckPluginUpdate, renderManageUpdate } from "./plugin-updates.js";
 import { watchPackageProgress } from "./package-progress.js";
 
 const stepNames = { install: "安装", enable: "启用", reuse: "沿用", uninstall: "卸载", update: "更新" };
@@ -228,7 +228,17 @@ export async function confirmPluginUpdate(app, entry, update, stillCurrent) {
   app.storeOfficialChange?.();
   let plan;
   try {
-    plan = await api("/api/plugin-updates/preview", { id: entry.id, source: update.source, version: update.latestVersion });
+    const preview = () => api("/api/plugin-updates/preview", { id: entry.id, source: update.source, version: update.latestVersion });
+    try {
+      plan = await preview();
+    } catch (error) {
+      // Recheck only a missing host snapshot, once. Never retry a confirmation or
+      // silently redirect a click to a different release, repository or installation.
+      if (error.status !== 409 || error.code !== "PLUGIN_UPDATE_CHECK_REQUIRED") throw error;
+      if (!stillCurrent() || !await recheckPluginUpdate(app, entry, update)) return;
+      if (!stillCurrent()) return;
+      plan = await preview();
+    }
     if (!stillCurrent()) return;
     if (!plan.planKey) throw Error(plan.reason || "当前安装环境无法更新。");
     if (plan.id !== entry.id || plan.version !== update.latestVersion || plan.installedVersion !== update.installedVersion)

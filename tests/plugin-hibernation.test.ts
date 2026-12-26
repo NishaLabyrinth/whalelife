@@ -14,7 +14,7 @@ import type { Runtime } from "../core/runtime.ts";
 import type { Tools } from "../core/tools.ts";
 import { temporaryDirectory } from "./temporary-directory.ts";
 
-const settings = { enabled: true, idleMinutes: 1, alwaysOn: [] as string[] };
+const settings = { enabled: true, idleMinutes: 1, alwaysOn: [] as string[], idleMinutesByPlugin: {} };
 const full = { permission: "full" };
 type Fixture = { id: string; setup: string; manifest?: Record<string, unknown> };
 
@@ -473,4 +473,38 @@ test("changes to a sleeping manifest fail before import, file listeners stay liv
   assert.equal(runtime.records.get("edit").status, "failed");
   assert.deepEqual(await trace("edit"), ["start"]);
   assert.ok((await tools.call("watch_ping", {}, full)).ok);
+});
+
+test("单插件闲置时间三档：跟随全局 / 出厂默认 / 自定义，出厂值来自 plugin.yaml 的 hibernation.idleMinutes", async t => {
+  const f = await fixture(t, [
+    { id: "factory", setup: tool("factory_ping"), manifest: { hibernation: { idleMinutes: 30 } } },
+    { id: "plain", setup: tool("plain_ping") },
+  ]);
+  const { runtime, snapshot } = f;
+  assert.equal(snapshot("factory").pluginIdleMinutes, 30);
+  assert.equal(snapshot("plain").pluginIdleMinutes, null);
+  // 没配置时算跟随全局（1 分钟），出厂默认只是选项
+  assert.equal(snapshot("factory").idleMode, "global");
+  assert.equal(snapshot("factory").idleMinutes, 1);
+  // 选「出厂默认」：30 分钟没到，这次 1 分钟的空闲检查不动它，别的插件照睡
+  await runtime.setHibernation({ ...settings, idleMinutesByPlugin: { factory: { mode: "plugin" } } });
+  assert.equal(snapshot("factory").idleMode, "plugin");
+  assert.equal(snapshot("factory").idleMinutes, 30);
+  await f.idle();
+  assert.equal(snapshot("factory").state, "running");
+  assert.equal(snapshot("plain").state, "sleeping");
+  // 自定义 5 分钟：同样 1 分钟不动它
+  await runtime.setHibernation({ ...settings, idleMinutesByPlugin: { factory: { mode: "custom", idleMinutes: 5 } } });
+  assert.equal(snapshot("factory").idleMode, "custom");
+  assert.equal(snapshot("factory").idleMinutes, 5);
+  await f.idle();
+  assert.equal(snapshot("factory").state, "running");
+  // 自定义 1 分钟：到点就睡
+  await runtime.setHibernation({ ...settings, idleMinutesByPlugin: { factory: { mode: "custom", idleMinutes: 1 } } });
+  await f.idle();
+  assert.equal(snapshot("factory").state, "sleeping");
+  // 跟随全局且全局改成 1 分钟（没覆盖）：能睡
+  await runtime.setHibernation({ ...settings, idleMinutesByPlugin: {} });
+  await f.idle();
+  assert.equal(snapshot("factory").state, "sleeping");
 });

@@ -15,7 +15,7 @@ import { proxyURL, timeoutSeconds, withModelResponse } from "./model-http.ts";
 import { normalizeProxyURL, proxyAddressError, redactProxyURL } from "./network-proxy.ts";
 import { defaultDownloadMode, normalizeDownloadSettings, type DownloadSettings } from "./download-sources.ts";
 import { defaultCallTimeoutMs, validCallTimeout, validCallTimeoutId } from "./plugin-process.ts";
-import { normalizeHibernation, type HibernationSettings } from "./plugin-hibernation.ts";
+import { normalizeHibernation, hibernationFromRuntime, hibernationToRuntime, type HibernationSettings } from "./plugin-hibernation.ts";
 import type { ModelConnection } from "./model-connection.ts";
 import type { ModelPreset } from "./plugin-api.ts";
 import { modelContextMetadata } from "./model-context.ts";
@@ -737,10 +737,11 @@ export class ModelConfig {
         enabled: network.enabled === true,
         url: storedProxyURL(network.url),
         no_proxy: typeof network.no_proxy === "string" ? network.no_proxy : "",
+        direct_fallback: network.direct_fallback === true,
       },
     };
   }
-  setNetworkSettings(revision: string, settings: DownloadSettings & { enabled?: boolean; url?: string; no_proxy?: string }) {
+  setNetworkSettings(revision: string, settings: DownloadSettings & { enabled?: boolean; url?: string; no_proxy?: string; direct_fallback?: boolean }) {
     const task = this.queue.then(async () => {
       const raw = await readFile(this.file, "utf8");
       if (!revision || hash(raw) !== revision)
@@ -761,8 +762,11 @@ export class ModelConfig {
         url = old.url;
       }
       const downloads = normalizeDownloadSettings(next);
-      const known = { enabled, url, no_proxy, ...downloads };
-      if (enabled || url || no_proxy || downloads.download_mode !== defaultDownloadMode || downloads.mirror_url ||
+      // 独立开关默认关闭；旧配置没有这个键时保持原样（不回退直连），不往磁盘写多余字段。
+      const directFallback = next.direct_fallback === true;
+      const known: Record<string, unknown> = { enabled, url, no_proxy, ...downloads };
+      if (directFallback || (disk.network && Object.hasOwn(disk.network, "direct_fallback"))) known.direct_fallback = directFallback;
+      if (enabled || url || no_proxy || directFallback || downloads.download_mode !== defaultDownloadMode || downloads.mirror_url ||
           Object.keys(disk.network ?? {}).some(key => !Object.hasOwn(known, key)))
         disk.network = { ...disk.network, ...known };
       else delete disk.network;
@@ -784,16 +788,25 @@ export class ModelConfig {
   }
   pluginHibernationSettings() {
     const { disk, revision } = this.readRuntimeSettings();
-    return { revision, ...normalizeHibernation(disk.plugin_runtime?.hibernation) };
+    return { revision, ...hibernationFromRuntime(disk.plugin_runtime) };
   }
   setPluginHibernationSettings(revision: string, input: HibernationSettings) {
     return this.changeRuntimeSettings(revision, "插件休眠设置已保存", (disk) => {
+      let settings: HibernationSettings;
       try {
-        disk.plugin_runtime = { ...disk.plugin_runtime, hibernation: normalizeHibernation(input) };
+        settings = normalizeHibernation(input);
       } catch (error) {
         throw new ModelConfigError((error as Error).message);
       }
-    }).then(({ disk, revision }) => ({ revision, ...normalizeHibernation(disk.plugin_runtime.hibernation) }));
+      // 旧版严格检查 hibernation 的键：这里只写它认识的三个；单插件闲置时间与它平级存放，旧版会忽略。
+      const runtime: Record<string, unknown> = disk.plugin_runtime && typeof disk.plugin_runtime === "object" && !Array.isArray(disk.plugin_runtime)
+        ? { ...disk.plugin_runtime } : {};
+      const stored = hibernationToRuntime(settings);
+      runtime.hibernation = stored.hibernation;
+      if (stored.idleMinutesByPlugin) runtime.idleMinutesByPlugin = stored.idleMinutesByPlugin;
+      else delete runtime.idleMinutesByPlugin;
+      disk.plugin_runtime = runtime;
+    }).then(({ disk, revision }) => ({ revision, ...hibernationFromRuntime(disk.plugin_runtime) }));
   }
   /** 插件调用时长：全局 callTimeoutMs（重启宿主后生效）与单插件覆盖 callTimeouts（reload 该插件后生效）。 */
   pluginRuntimeSettings() {
